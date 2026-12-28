@@ -126,7 +126,8 @@ class Metainfo:
         if cls is Metainfo:
             root = bdecode(data)
             info = root.get(b'info') if isinstance(root, dict) else None
-            if isinstance(info, dict) and info.get(b'meta version') == 2:
+            if (isinstance(info, dict) and info.get(b'meta version') == 2
+                    and b'pieces' not in info):
                 from .bep52 import V2Metainfo
                 return V2Metainfo(data)
         return super().__new__(cls)
@@ -152,10 +153,20 @@ class Metainfo:
                     continue
                 if urlsplit(url).scheme in ('http', 'https', 'udp') and url not in self.trackers:
                     self.trackers.append(url)
+        self.v2_meta = None
+        self.is_hybrid = False
         if b'meta version' in info:
-            raise TorrentError('Only v1 torrents are supported by this experiment')
+            if info.get(b'meta version') != 2 or b'pieces' not in info:
+                raise TorrentError('Unsupported torrent metadata version')
+            # Hybrid torrents retain the v1 peer swarm and piece layout. Validate
+            # the v2 tree/layers too, then require both integrity formats below.
+            from .bep52 import V2Metainfo
+            self.v2_meta = V2Metainfo(data)
+            self.is_hybrid = True
+            self.v2_info_hash = self.v2_meta.info_hash
         self.name = _component(info.get(b'name'))
         self.info_hash = hashlib.sha1(bencode(info)).digest()
+        self.wire_hash = self.info_hash
         self.piece_length = info.get(b'piece length')
         if (type(self.piece_length) is not int or
                 not 16384 <= self.piece_length <= 64 * 1024 * 1024):
@@ -186,11 +197,22 @@ class Metainfo:
             if path in names:
                 raise TorrentError('Duplicate file path')
             names.add(path)
-            self.files.append({'path': path, 'length': length, 'offset': self.total_length})
+            self.files.append({'path': path, 'length': length, 'offset': self.total_length,
+                               'attr': entry.get(b'attr', b'')})
             self.total_length += length
         if not self.total_length or len(self.hashes) != (
                 self.total_length + self.piece_length - 1) // self.piece_length:
             raise TorrentError('Piece count does not match content length')
+        if self.v2_meta is not None:
+            real_files = [item for item in self.files if b'p' not in item.get('attr', b'')]
+            if len(real_files) != len(self.v2_meta.files):
+                raise TorrentError('Hybrid v1/v2 file lists do not match')
+            for legacy, modern in zip(real_files, self.v2_meta.files):
+                if (legacy['path'] != modern['path'] or legacy['length'] != modern['length']
+                        or legacy['offset'] != modern['offset']):
+                    raise TorrentError('Hybrid v1/v2 file alignment does not match')
+            if self.total_length != self.v2_meta.total_length:
+                raise TorrentError('Hybrid v1/v2 torrent lengths do not match')
         urls = root.get(b'url-list', [])
         if isinstance(urls, bytes):
             urls = [urls]
@@ -211,6 +233,14 @@ class Metainfo:
     def verify(self, index, content):
         if len(content) != self.piece_size(index) or hashlib.sha1(content).digest() != self.hashes[index]:
             raise TorrentError('Piece SHA-1 verification failed')
+        if self.v2_meta is not None:
+            for file_index, item in enumerate(self.v2_meta.files):
+                first = item['offset'] // self.piece_length
+                count = (item['length'] + self.piece_length - 1) // self.piece_length
+                local_index = index - first
+                if item['length'] and 0 <= local_index < count:
+                    amount = min(self.piece_length, item['length'] - local_index * self.piece_length)
+                    self.v2_meta.verify_piece(file_index, local_index, content[:amount])
         return content
 
 
