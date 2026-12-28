@@ -116,6 +116,16 @@ class Bep52Tests(unittest.TestCase):
         self.assertEqual(parsed["info_hash"], digest)
         self.assertEqual(parsed["wire_hash"], digest[:20])
 
+    def test_parse_hybrid_magnet_hashes(self):
+        v1 = bytes(range(20))
+        v2 = bytes(range(32))
+        parsed = parse_magnet("magnet:?xt=urn:btih:" + v1.hex()
+                              + "&xt=urn:btmh:1220" + v2.hex())
+        self.assertTrue(parsed["is_hybrid"])
+        self.assertEqual(parsed["info_hash"], v1)
+        self.assertEqual(parsed["v2_info_hash"], v2)
+        self.assertEqual(parsed["wire_hash"], v1)
+
     def test_reject_tampered_piece_layer(self):
         first_hash = hashlib.sha256(b"a" * 16384).digest()
         second_hash = hashlib.sha256(b"b" * 16384).digest()
