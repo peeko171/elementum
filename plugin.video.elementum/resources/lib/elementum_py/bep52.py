@@ -140,15 +140,46 @@ class V2Metainfo:
                 raise TorrentError("Non-empty v2 file is missing pieces root")
             if length > self.piece_length:
                 count = (length + self.piece_length - 1) // self.piece_length
+                previous = expected_roots.get(pieces_root)
+                if previous is not None and previous != count:
+                    raise TorrentError("Conflicting v2 files share a pieces root")
                 expected_roots[pieces_root] = count
-                if pieces_root in self.piece_layers:
-                    raise TorrentError("Duplicate v2 pieces root")
         if set(layers) != set(expected_roots):
             raise TorrentError("V2 piece layers do not match file-tree roots")
         for pieces_root, count in expected_roots.items():
             self.piece_layers[pieces_root] = _validate_piece_layer(
                 pieces_root, layers[pieces_root], count, self.blocks_per_piece
             )
+        # Build the global peer-wire piece address space. Each non-empty file
+        # starts on a piece boundary; alignment gaps are implicit padding pieces.
+        self.hashes = [_zero_piece_root(self.blocks_per_piece)
+                       for _ in range((self.total_length + self.piece_length - 1) // self.piece_length)]
+        self._piece_files = {}
+        for file_index, item in enumerate(self.files):
+            if not item["length"]:
+                continue
+            first = item["offset"] // self.piece_length
+            for local_index, piece_hash in enumerate(self.piece_hashes_for_file(file_index)):
+                global_index = first + local_index
+                if global_index >= len(self.hashes):
+                    raise TorrentError("V2 file piece is outside the torrent address space")
+                self.hashes[global_index] = piece_hash
+                self._piece_files[global_index] = (file_index, local_index)
+        self.multifile = len(self.files) > 1
+        self.private = info.get(b"private") == 1
+        self.webseeds = []
+        urls = root.get(b"url-list", [])
+        if isinstance(urls, bytes):
+            urls = [urls]
+        if isinstance(urls, list):
+            for value in urls[:32]:
+                if isinstance(value, bytes):
+                    try:
+                        url = value.decode("utf-8")
+                    except UnicodeDecodeError:
+                        continue
+                    if urlsplit(url).scheme in ("http", "https"):
+                        self.webseeds.append(url)
         self.trackers = []
         announce = root.get(b"announce")
         tiers = root.get(b"announce-list", [])
@@ -180,6 +211,8 @@ class V2Metainfo:
                 raise TorrentError("Invalid v2 pieces root")
             if not length and pieces_root is not None:
                 raise TorrentError("Empty v2 file has a pieces root")
+            if length:
+                self.total_length += (-self.total_length) % self.piece_length
             self.files.append({
                 "path": prefix,
                 "length": length,
@@ -205,6 +238,25 @@ class V2Metainfo:
         if item["length"] > self.piece_length:
             return list(self.piece_layers[item["pieces_root"]])
         return [item["pieces_root"]]
+
+    def piece_size(self, index):
+        if type(index) is not int or not 0 <= index < len(self.hashes):
+            raise TorrentError("Piece index out of bounds")
+        mapping = self._piece_files.get(index)
+        if mapping is None:
+            return self.piece_length
+        file_index, local_index = mapping
+        item = self.files[file_index]
+        return min(self.piece_length, item["length"] - local_index * self.piece_length)
+
+    def verify(self, index, content):
+        mapping = self._piece_files.get(index)
+        if mapping is None:
+            if len(content) != self.piece_length or any(content):
+                raise TorrentError("Invalid v2 alignment-padding piece")
+            return content
+        file_index, local_index = mapping
+        return self.verify_piece(file_index, local_index, content)
 
     def verify_piece(self, file_index, piece_index, content):
         """Verify one complete logical v2 piece against its Merkle piece hash."""
