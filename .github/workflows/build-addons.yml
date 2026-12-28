@@ -2,13 +2,6 @@ name: Build Elementum and Kodi repository
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    paths:
-      - 'plugin.video.elementum/**'
-      - 'script.elementum.burst/**'
-      - 'repository.peeko171/**'
 
 permissions:
   contents: write
