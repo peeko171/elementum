@@ -180,7 +180,9 @@ class TorrentEngine:
                 if peers:
                     priority = getattr(meta, 'metadata_peers', ())
                     self.last_preparation['responsive_peers_prioritized'] = len(priority)
-                    pool = PeerPool(meta, peers, cancel, priority=priority, max_connections=self.number(
+                    pool = PeerPool(meta, peers, cancel, priority=priority,
+                                     peer_wire_hashes=getattr(meta, 'peer_wire_hashes', {}),
+                                     max_connections=self.number(
                         'max_connections', 20, 4, 40) if streaming else 10)
                     with self.session_lock:
                         self.preparing_pool = pool
@@ -197,11 +199,26 @@ class TorrentEngine:
                     raise TorrentError('No usable torrent peers found')
                 if pool:
                     def rediscover():
-                        found, _ = tracker_peers(meta.trackers, getattr(meta, 'wire_hash', meta.info_hash), meta.total_length,
-                                                 timeout=8, cancel=cancel, enough=120)
-                        if not meta.private and self.get_setting('dht_enabled') != 'false':
-                            found.extend(dht_peers(getattr(meta, 'wire_hash', meta.info_hash), timeout=8, cancel=cancel))
-                        return found
+                        found = []
+                        identities = [getattr(meta, 'wire_hash', meta.info_hash)]
+                        v2_hash = getattr(meta, 'v2_info_hash', None)
+                        if v2_hash and v2_hash[:20] not in identities:
+                            identities.append(v2_hash[:20])
+                        peer_hashes = getattr(meta, 'peer_wire_hashes', {})
+                        for identity in identities:
+                            discovered, _ = tracker_peers(meta.trackers, identity, meta.total_length,
+                                                          timeout=8, cancel=cancel, enough=120)
+                            found.extend(discovered)
+                            for address in discovered:
+                                peer_hashes.setdefault(address, identity)
+                            if not meta.private and self.get_setting('dht_enabled') != 'false':
+                                discovered = dht_peers(identity, timeout=8, cancel=cancel)
+                                found.extend(discovered)
+                                for address in discovered:
+                                    peer_hashes.setdefault(address, identity)
+                        meta.peer_wire_hashes = peer_hashes
+                        pool.peer_wire_hashes.update(peer_hashes)
+                        return list(dict.fromkeys(found))
                     pool.refresh(rediscover)
                 folder = os.path.join(self.cache_root, meta.info_hash.hex())
                 os.makedirs(folder, exist_ok=True)
