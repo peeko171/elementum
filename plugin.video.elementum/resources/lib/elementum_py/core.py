@@ -265,7 +265,8 @@ def fetch_peer_piece(meta, address, index, timeout=20):
     """Fetch and verify one piece from an explicit TCP seed; no peer discovery."""
     size = meta.piece_size(index)
     deadline = time.monotonic() + timeout
-    wire_hash = getattr(meta, 'wire_hash', meta.info_hash)
+    wire_hash = getattr(meta, 'peer_wire_hashes', {}).get(
+        address, getattr(meta, 'wire_hash', meta.info_hash))
     handshake = b'\x13BitTorrent protocol' + bytes(8) + wire_hash + b'-PT0001-' + os.urandom(12)
     with socket.create_connection(address, timeout=min(timeout, 10)) as peer:
         peer.sendall(handshake)
