@@ -650,16 +650,43 @@ def extract_from_api(provider, client):
 
 
 def _magnet_from_info_hash(info_hash):
-    """Build a magnet URI from a raw v1 or v2 hexadecimal info hash."""
-    info_hash = (info_hash or '').strip()
-    if re.match(r'^[A-Fa-f0-9]{40}$', info_hash):
-        return "magnet:?xt=urn:btih:" + info_hash
-    if re.match(r'^[A-Fa-f0-9]{64}$', info_hash):
-        # BEP 52 uses a SHA-256 multihash (0x12, 0x20) in the btmh topic.
-        return "magnet:?xt=urn:btmh:1220" + info_hash
-    if re.match(r'^1220[A-Fa-f0-9]{64}$', info_hash):
-        return "magnet:?xt=urn:btmh:" + info_hash
-    return None
+    """Build a v1, v2, or hybrid magnet from provider hash fields."""
+    if isinstance(info_hash, dict):
+        v1 = (info_hash.get('btih') or info_hash.get('v1') or
+              info_hash.get('info_hash') or info_hash.get('hash'))
+        v2 = (info_hash.get('btmh') or info_hash.get('v2') or
+              info_hash.get('info_hash_v2') or info_hash.get('sha256'))
+    elif isinstance(info_hash, (list, tuple)):
+        v1 = info_hash[0] if info_hash else None
+        v2 = info_hash[1] if len(info_hash) > 1 else None
+    else:
+        value = str(info_hash or '').strip()
+        if value.lower().startswith('magnet:?'):
+            return value
+        v1, v2 = None, None
+        parts = re.split(r'[,;|\s]+', value)
+        if len(parts) == 2:
+            v1, v2 = parts
+        elif re.match(r'^[A-Fa-f0-9]{40}$', value):
+            v1 = value
+        elif re.match(r'^[A-Fa-f0-9]{64}$', value):
+            v2 = value
+        elif re.match(r'^1220[A-Fa-f0-9]{64}$', value):
+            v2 = value[4:]
+    v1 = str(v1 or '').strip()
+    v2 = str(v2 or '').strip()
+    if v2.lower().startswith('urn:btmh:'):
+        v2 = v2[9:]
+    if v2.lower().startswith('1220') and len(v2) == 68:
+        v2 = v2[4:]
+    topics = []
+    if re.match(r'^[A-Fa-f0-9]{40}$', v1):
+        topics.append('xt=urn:btih:' + v1)
+    if re.match(r'^[A-Fa-f0-9]{64}$', v2):
+        topics.append('xt=urn:btmh:1220' + v2)
+    return 'magnet:?' + '&'.join(topics) if topics else None
+
+
 
 def extract_from_page(provider, content):
     """ Sub-page extraction method
