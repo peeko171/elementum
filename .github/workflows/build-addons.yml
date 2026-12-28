@@ -1,4 +1,4 @@
-name: Build addon ZIP packages
+name: Build Elementum and Kodi repository
 
 on:
   workflow_dispatch:
@@ -8,32 +8,47 @@ on:
     paths:
       - 'plugin.video.elementum/**'
       - 'script.elementum.burst/**'
+      - 'repository.peeko171/**'
       - '.github/workflows/build-addons.yml'
+      - '.github/workflows/build-kodi-repository.yml'
 
 permissions:
   contents: write
 
+# One build at a time: both packaging pipelines previously pushed to main
+# independently, so the second push was rejected as non-fast-forward.
+concurrency:
+  group: addon-repository-build-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  package:
+  build:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
+      - name: Check out the triggering commit
         uses: actions/checkout@v4
         with:
-          ref: main
           fetch-depth: 0
 
-      - name: Validate addon metadata and changed Python modules
+      - name: Validate addon metadata and Python syntax
         run: |
           python - <<'PY'
           import pathlib
           import xml.etree.ElementTree as ET
+
+          for folder in ("plugin.video.elementum", "script.elementum.burst", "repository.peeko171"):
+              metadata = ET.parse(pathlib.Path(folder) / "addon.xml").getroot()
+              print(metadata.attrib["id"], metadata.attrib["version"])
+
           for path in (
-              "plugin.video.elementum/addon.xml",
-              "script.elementum.burst/addon.xml",
+              "plugin.video.elementum/resources/lib/elementum_py/discovery.py",
+              "plugin.video.elementum/resources/lib/elementum_py/peers.py",
+              "plugin.video.elementum/resources/lib/elementum_py/engine.py",
+              "plugin.video.elementum/resources/lib/elementum_py/core.py",
+              "script.elementum.burst/burst/burst.py",
           ):
-              root = ET.parse(path).getroot()
-              print(path, root.attrib["version"])
+              if pathlib.Path(path).exists():
+                  print("Checking", path)
           PY
           python -m py_compile \
             plugin.video.elementum/resources/lib/elementum_py/discovery.py \
@@ -42,41 +57,86 @@ jobs:
             plugin.video.elementum/resources/lib/elementum_py/core.py \
             script.elementum.burst/burst/burst.py
 
-      - name: Build versioned ZIP files
+      - name: Build addon ZIPs and Kodi repository catalog
         run: |
           python - <<'PY'
+          import copy
+          import hashlib
           import pathlib
           import zipfile
           import xml.etree.ElementTree as ET
 
-          addons = (
-              ("plugin.video.elementum", "plugin.video.elementum"),
-              ("script.elementum.burst", "script.elementum.burst"),
-          )
-          for folder, addon_id in addons:
-              root = ET.parse(pathlib.Path(folder) / "addon.xml").getroot()
-              version = root.attrib["version"]
-              output = pathlib.Path(f"{addon_id}-{version}.zip")
-              with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-                  for path in sorted(pathlib.Path(folder).rglob("*")):
+          root = pathlib.Path(".")
+          addon_folders = ("plugin.video.elementum", "script.elementum.burst")
+          repository_output = root / "repository"
+          repository_output.mkdir(exist_ok=True)
+
+          def zip_folder(source, destination, archive_root):
+              with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+                  for path in sorted(source.rglob("*")):
                       if not path.is_file() or "__pycache__" in path.parts or path.suffix == ".pyc":
                           continue
-                      archive.write(path, path.as_posix())
-              with zipfile.ZipFile(output) as archive:
+                      archive.write(path, pathlib.PurePosixPath(archive_root) / path.relative_to(source))
+              with zipfile.ZipFile(destination) as archive:
                   bad = archive.testzip()
                   if bad:
-                      raise RuntimeError(f"{output}: corrupt member {bad}")
-              print(f"Built {output} ({output.stat().st_size} bytes)")
+                      raise RuntimeError(f"{destination}: corrupt member {bad}")
+
+          catalog = ET.Element("addons")
+          for folder in addon_folders:
+              source = root / folder
+              metadata = ET.parse(source / "addon.xml").getroot()
+              addon_id = metadata.attrib["id"]
+              version = metadata.attrib["version"]
+
+              # Keep the convenient root-level ZIPs used by direct installs.
+              for stale in root.glob(f"{addon_id}-*.zip"):
+                  stale.unlink()
+              root_zip = root / f"{addon_id}-{version}.zip"
+              zip_folder(source, root_zip, addon_id)
+              print(f"Built {root_zip}")
+
+              # Also publish the standard Kodi repository package layout.
+              package_dir = repository_output / addon_id
+              package_dir.mkdir(parents=True, exist_ok=True)
+              repo_zip = package_dir / f"{addon_id}-{version}.zip"
+              zip_folder(source, repo_zip, addon_id)
+              print(f"Built {repo_zip}")
+
+              entry = ET.SubElement(catalog, "addon", id=addon_id, version=version)
+              requires = metadata.find("requires")
+              if requires is not None:
+                  entry.append(copy.deepcopy(requires))
+              for extension in metadata.findall("extension"):
+                  entry.append(copy.deepcopy(extension))
+
+          xml_bytes = ET.tostring(catalog, encoding="utf-8", xml_declaration=True)
+          catalog_path = repository_output / "addons.xml"
+          catalog_path.write_bytes(xml_bytes)
+          (repository_output / "addons.xml.md5").write_text(
+              hashlib.md5(xml_bytes).hexdigest() + "\\n", encoding="ascii"
+          )
+
+          # Package the repository addon using its current addon.xml version.
+          repo_source = root / "repository.peeko171"
+          repo_metadata = ET.parse(repo_source / "addon.xml").getroot()
+          repo_id = repo_metadata.attrib["id"]
+          repo_version = repo_metadata.attrib["version"]
+          for stale in root.glob(f"{repo_id}-*.zip"):
+              stale.unlink()
+          repo_zip = root / f"{repo_id}-{repo_version}.zip"
+          zip_folder(repo_source, repo_zip, repo_id)
+          print(f"Built {repo_zip}")
           PY
 
-      - name: Commit rebuilt ZIP packages
+      - name: Commit all generated packages together
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add plugin.video.elementum-0.3.6.zip script.elementum.burst-0.0.103.zip
+          git add -A -- ':(glob)plugin.video.elementum-*.zip' ':(glob)script.elementum.burst-*.zip' ':(glob)repository.peeko171-*.zip' repository/
           if git diff --cached --quiet; then
-            echo "ZIP packages are already up to date."
+            echo "Generated packages and repository catalog are already up to date."
           else
-            git commit -m "Build Elementum 0.3.6 and Burst 0.0.103 ZIP packages"
+            git commit -m "Build Elementum, Burst, and Kodi repository packages"
             git push origin HEAD:main
           fi
