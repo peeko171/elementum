@@ -88,6 +88,27 @@ class Bep52Tests(unittest.TestCase):
         self.assertEqual(meta.verify(0, first), first)
         self.assertEqual(meta.verify(1, second), second)
 
+    def test_hybrid_torrent_checks_both_hash_formats(self):
+        payload = b"hybrid payload"
+        info = {
+            b"file tree": {
+                b"video.bin": {b"": {
+                    b"length": len(payload),
+                    b"pieces root": hashlib.sha256(payload).digest(),
+                }}
+            },
+            b"length": len(payload),
+            b"meta version": 2,
+            b"name": b"video.bin",
+            b"piece length": 16384,
+            b"pieces": hashlib.sha1(payload).digest(),
+        }
+        meta = Metainfo(bencode({b"info": info}))
+        self.assertTrue(meta.is_hybrid)
+        self.assertEqual(meta.info_hash, hashlib.sha1(bencode(info)).digest())
+        self.assertEqual(meta.v2_info_hash, hashlib.sha256(bencode(info)).digest())
+        self.assertEqual(meta.verify(0, payload), payload)
+
     def test_parse_v2_magnet(self):
         digest = bytes(range(32))
         parsed = parse_magnet("magnet:?xt=urn:btmh:1220" + digest.hex())
