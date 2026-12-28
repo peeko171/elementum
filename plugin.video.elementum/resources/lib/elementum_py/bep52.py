@@ -8,7 +8,6 @@ pieces; callers must not treat parsing as proof that a swarm is downloadable.
 """
 
 import hashlib
-import math
 
 from .core import TorrentError, bdecode, bencode, _component
 
@@ -93,7 +92,19 @@ class V2Metainfo:
         self.info = info
         self.info_bytes = bencode(info)
         self.info_hash = _sha256(self.info_bytes)
+        self.v2_info_hash = self.info_hash
         self.wire_hash = self.info_hash[:20]
+        # Hybrid torrents carry the v1 fields in the same info dictionary.
+        # Keep both identities: SHA-1 is the v1 swarm identity, while SHA-256
+        # is the v2 identity. Never substitute one for the other.
+        self.v1_info_hash = hashlib.sha1(self.info_bytes).digest() if b"pieces" in info else None
+        v1_pieces = info.get(b"pieces")
+        if v1_pieces is not None and (
+                not isinstance(v1_pieces, bytes) or len(v1_pieces) % 20):
+            raise TorrentError("Invalid hybrid v1 piece hashes")
+        self.v1_piece_hashes = ([v1_pieces[i:i + 20] for i in range(0, len(v1_pieces), 20)]
+                                if v1_pieces is not None else [])
+        self.is_hybrid = self.v1_info_hash is not None
         self.name = _component(info.get(b"name"))
         self.piece_length = info.get(b"piece length")
         if (type(self.piece_length) is not int or
@@ -207,7 +218,11 @@ class V2Metainfo:
         if len(content) != expected_size:
             raise TorrentError("V2 piece has the wrong size")
         blocks = [_sha256(content[i:i + BLOCK_SIZE]) for i in range(0, len(content), BLOCK_SIZE)]
-        blocks.extend([bytes(HASH_SIZE)] * (self.blocks_per_piece - len(blocks)))
+        # A file contained in one piece uses the file's natural Merkle height.
+        # Multi-piece files use a fixed-height tree for every logical piece,
+        # including the final, short piece.
+        if item["length"] > self.piece_length:
+            blocks.extend([bytes(HASH_SIZE)] * (self.blocks_per_piece - len(blocks)))
         actual = merkle_root(blocks)
         hashes = self.piece_hashes_for_file(file_index)
         if actual != hashes[piece_index]:
