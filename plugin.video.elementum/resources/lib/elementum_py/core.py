@@ -119,6 +119,18 @@ def _component(value):
 
 
 class Metainfo:
+    def __new__(cls, data):
+        # Keep the existing v1 API while dispatching BEP 52 metadata to its
+        # matching implementation. The returned v2 object implements the same
+        # piece/file interface consumed by PieceStore and StreamServer.
+        if cls is Metainfo:
+            root = bdecode(data)
+            info = root.get(b'info') if isinstance(root, dict) else None
+            if isinstance(info, dict) and info.get(b'meta version') == 2:
+                from .bep52 import V2Metainfo
+                return V2Metainfo(data)
+        return super().__new__(cls)
+
     def __init__(self, data):
         root = bdecode(data)
         if not isinstance(root, dict) or not isinstance(root.get(b'info'), dict):
@@ -220,11 +232,12 @@ def fetch_peer_piece(meta, address, index, timeout=20):
     """Fetch and verify one piece from an explicit TCP seed; no peer discovery."""
     size = meta.piece_size(index)
     deadline = time.monotonic() + timeout
-    handshake = b'\x13BitTorrent protocol' + bytes(8) + meta.info_hash + b'-PT0001-' + os.urandom(12)
+    wire_hash = getattr(meta, 'wire_hash', meta.info_hash)
+    handshake = b'\x13BitTorrent protocol' + bytes(8) + wire_hash + b'-PT0001-' + os.urandom(12)
     with socket.create_connection(address, timeout=min(timeout, 10)) as peer:
         peer.sendall(handshake)
         response = _receive(peer, 68, deadline)
-        if response[:20] != handshake[:20] or response[28:48] != meta.info_hash:
+        if response[:20] != handshake[:20] or response[28:48] != wire_hash:
             raise TorrentError('Peer handshake mismatch')
         peer.sendall(struct.pack('!IB', 1, 2))  # interested
         wanted = [(start, min(16384, size - start)) for start in range(0, size, 16384)]
