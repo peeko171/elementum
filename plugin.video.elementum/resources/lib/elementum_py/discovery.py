@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, quote_from_bytes, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from .core import Metainfo, TorrentError, _receive, bdecode, bencode
+from .bep52 import parse_btmh, merkle_root, _zero_piece_root
 
 BOOTSTRAP = (('router.bittorrent.com', 6881), ('router.utorrent.com', 6881),
              ('dht.transmissionbt.com', 6881), ('dht.libtorrent.org', 25401),
@@ -130,26 +131,35 @@ def parse_magnet(uri):
     if not isinstance(uri, str) or len(uri) > 65536 or not uri.startswith('magnet:?'):
         raise TorrentError('Invalid magnet URI')
     values = parse_qs(urlsplit(uri).query, max_num_fields=128)
-    hashes = []
+    v1_hashes, v2_hashes = [], []
     for xt in values.get('xt', []):
-        if not xt.lower().startswith('urn:btih:'):
-            continue
-        value = xt[9:]
-        try:
-            digest = bytes.fromhex(value) if len(value) == 40 else base64.b32decode(value.upper()) if len(value) == 32 else b''
-        except (ValueError, base64.binascii.Error):
-            raise TorrentError('Invalid BitTorrent v1 magnet hash')
-        if len(digest) != 20:
-            raise TorrentError('Invalid BitTorrent v1 magnet hash')
-        hashes.append(digest)
-    if not hashes or len(set(hashes)) != 1:
-        raise TorrentError('A magnet must contain one unambiguous v1 hash')
+        topic = xt.lower()
+        if topic.startswith('urn:btih:'):
+            value = xt[9:]
+            try:
+                digest = bytes.fromhex(value) if len(value) == 40 else base64.b32decode(value.upper()) if len(value) == 32 else b''
+            except (ValueError, base64.binascii.Error):
+                raise TorrentError('Invalid BitTorrent v1 magnet hash')
+            if len(digest) != 20:
+                raise TorrentError('Invalid BitTorrent v1 magnet hash')
+            v1_hashes.append(digest)
+        elif topic.startswith('urn:btmh:'):
+            v2_hashes.append(parse_btmh(xt))
+    if len(set(v1_hashes)) > 1 or len(set(v2_hashes)) > 1:
+        raise TorrentError('A magnet must contain unambiguous torrent hashes')
+    if not v1_hashes and not v2_hashes:
+        raise TorrentError('Magnet has no supported BitTorrent info hash')
+    digest = v1_hashes[0] if v1_hashes else v2_hashes[0]
     trackers = []
     for url in values.get('tr', [])[:32]:
         parsed = urlsplit(url)
         if parsed.scheme in ('http', 'https', 'udp') and parsed.hostname and not parsed.username and url not in trackers:
             trackers.append(url)
-    return {'info_hash': hashes[0], 'trackers': trackers, 'name': values.get('dn', [''])[0]}
+    return {'info_hash': digest, 'wire_hash': digest[:20],
+            'is_v2': len(digest) == 32 or bool(v2_hashes),
+            'v2_info_hash': v2_hashes[0] if v2_hashes else None,
+            'is_hybrid': bool(v1_hashes and v2_hashes),
+            'trackers': trackers, 'name': values.get('dn', [''])[0]}
 
 
 def http_tracker(url, info_hash, identity, left=0, timeout=8, allow_local=False):
@@ -441,10 +451,95 @@ def handshake(channel, info_hash, deadline, extended=True, fast=False):
     return response[20:28]
 
 
-def fetch_metadata(info_hash, address, trackers=(), timeout=10):
+def _v2_piece_layers(channel, info, deadline):
+    """Fetch missing BEP 52 piece layers and authenticate them against file roots.
+
+    Requests are split into aligned power-of-two ranges of at most 512 hashes.
+    The complete returned layer is then reduced locally to the file's pieces
+    root, so untrusted peers cannot substitute piece hashes.
+    """
+    piece_length = info.get(b'piece length')
+    if type(piece_length) is not int or piece_length < 16384 or piece_length & (piece_length - 1):
+        raise TorrentError('Invalid v2 piece length')
+    blocks_per_piece = piece_length // 16384
+    base_layer = blocks_per_piece.bit_length() - 1
+    tree = info.get(b'file tree')
+    if not isinstance(tree, dict):
+        raise TorrentError('Invalid v2 file tree')
+    roots = {}
+
+    def walk(node):
+        if not isinstance(node, dict):
+            raise TorrentError('Invalid v2 file-tree node')
+        leaf = node.get(b'')
+        if leaf is not None:
+            if not isinstance(leaf, dict):
+                raise TorrentError('Invalid v2 file entry')
+            length = leaf.get(b'length')
+            root = leaf.get(b'pieces root')
+            if type(length) is not int or length < 0:
+                raise TorrentError('Invalid v2 file length')
+            if length > piece_length:
+                if not isinstance(root, bytes) or len(root) != 32:
+                    raise TorrentError('Missing v2 file pieces root')
+                count = (length + piece_length - 1) // piece_length
+                if count > 200000:
+                    raise TorrentError('V2 file has too many pieces for this streaming client')
+                if root in roots and roots[root] != count:
+                    raise TorrentError('Conflicting v2 file piece-layer lengths')
+                roots[root] = count
+            return
+        for child in node.values():
+            walk(child)
+
+    walk(tree)
+    result = {}
+    zero_piece = _zero_piece_root(blocks_per_piece)
+    for root, count in roots.items():
+        hashes = []
+        index = 0
+        while index < count:
+            remaining = count - index
+            length = min(512, 1 << (remaining.bit_length() - 1))
+            while length > 1 and index % length:
+                length //= 2
+            if length < 2:
+                length = 2
+            request = (b'\x15' + root + struct.pack('!IIII', base_layer, index, length, 0))
+            send_message(channel, request)
+            while True:
+                message = read_message(channel, deadline)
+                if not message:
+                    continue
+                if message[0] == 23:
+                    raise TorrentError('Peer rejected v2 piece-layer request')
+                if message[0] != 22:
+                    continue
+                if len(message) < 49:
+                    raise TorrentError('Truncated v2 hashes response')
+                response_root = message[1:33]
+                response_base, response_index, response_length, proof_layers = struct.unpack('!IIII', message[33:49])
+                if (response_root != root or response_base != base_layer or response_index != index
+                        or response_length != length or proof_layers != 0):
+                    raise TorrentError('Unmatched v2 hashes response')
+                payload = message[49:]
+                if len(payload) != length * 32:
+                    raise TorrentError('Invalid v2 hashes payload length')
+                hashes.extend(payload[offset:offset + 32] for offset in range(0, len(payload), 32))
+                break
+            index += length
+        hashes = hashes[:count]
+        if merkle_root(hashes, pad=zero_piece) != root:
+            raise TorrentError('V2 piece-layer Merkle root verification failed')
+        result[root] = b''.join(hashes)
+    return result
+
+
+def fetch_metadata(info_hash, address, trackers=(), timeout=10, expected_v2_hash=None):
     deadline = time.monotonic() + timeout
+    wire_hash = info_hash[:20] if len(info_hash) == 32 else info_hash
     with socket.create_connection(address, timeout=min(3, timeout)) as channel:
-        reserved = handshake(channel, info_hash, deadline)
+        reserved = handshake(channel, wire_hash, deadline)
         if not reserved[5] & 0x10:
             raise TorrentError('Peer does not support metadata exchange')
         send_message(channel, b'\x14\x00' + bencode({b'm': {b'ut_metadata': 1}, b'v': b'ElementumPython/0.2'}))
@@ -491,10 +586,19 @@ def fetch_metadata(info_hash, address, trackers=(), timeout=10):
             pieces[index] = content
             pending.remove(index)
         info = b''.join(pieces[index] for index in range(count))
-        if hashlib.sha1(info).digest() != info_hash:
+        if len(info_hash) == 32:
+            if hashlib.sha256(info).digest() != info_hash:
+                raise TorrentError('V2 metadata SHA-256 verification failed')
+        elif hashlib.sha1(info).digest() != info_hash:
             raise TorrentError('Metadata info-hash verification failed')
+        if expected_v2_hash is not None and hashlib.sha256(info).digest() != expected_v2_hash:
+            raise TorrentError('Hybrid v2 metadata SHA-256 verification failed')
         decoded = bdecode(info)
         envelope = {b'info': decoded}
+        if decoded.get(b'meta version') == 2:
+            layers = _v2_piece_layers(channel, decoded, deadline)
+            if layers:
+                envelope[b'piece layers'] = layers
         if trackers:
             envelope[b'announce'] = trackers[0].encode('utf-8')
             envelope[b'announce-list'] = [[url.encode('utf-8')] for url in trackers]
@@ -512,6 +616,7 @@ def resolve_magnet(uri, timeout=45, cancel=None, explicit_peers=(), allow_local=
     if cancel is not None and cancel.is_set():
         raise TorrentError('Cancelled')
     info_hash = parsed['info_hash']
+    wire_hash = parsed.get('wire_hash', info_hash[:20])
     # A magnet does not say whether its torrent is private; DHT is already
     # used here, so the built-in public trackers reveal nothing more.
     trackers = with_public_trackers(parsed['trackers'])
@@ -536,7 +641,8 @@ def resolve_magnet(uri, timeout=45, cancel=None, explicit_peers=(), allow_local=
         remaining = deadline - time.monotonic()
         if remaining <= 0 or combined_cancel.is_set():
             raise TorrentError('Cancelled')
-        return fetch_metadata(info_hash, address, trackers, min(8, remaining)), address
+        return fetch_metadata(info_hash, address, trackers, min(8, remaining),
+                              expected_v2_hash=parsed.get('v2_info_hash')), address
 
     if known is not None and known.info_hash != info_hash:
         known = None
@@ -558,10 +664,10 @@ def resolve_magnet(uri, timeout=45, cancel=None, explicit_peers=(), allow_local=
         schedule(explicit_peers)
         # Peers are tried for metadata the moment one tracker or DHT node names
         # them, not after the slowest tracker has timed out.
-        futures[discovery.submit(tracker_peers, trackers, info_hash, timeout=min(8, timeout),
+        futures[discovery.submit(tracker_peers, trackers, wire_hash, timeout=min(8, timeout),
                                  allow_local=allow_local, cancel=combined_cancel, found=arrivals.put)] = 'tracker'
         if use_dht:
-            futures[discovery.submit(dht_peers, info_hash, timeout=min(12, timeout), bootstrap=bootstrap,
+            futures[discovery.submit(dht_peers, wire_hash, timeout=min(12, timeout), bootstrap=bootstrap,
                                      allow_local=allow_local, cancel=combined_cancel, found=arrivals.put)] = 'dht'
         while futures and time.monotonic() < deadline:
             if cancel is not None and cancel.is_set():

@@ -146,10 +146,10 @@ class TorrentEngine:
                     trackers = meta.trackers if meta.private else with_public_trackers(meta.trackers)
                     meta.trackers = trackers
                     self.progress('Finding torrent peers')
-                    peers, _ = tracker_peers(trackers, meta.info_hash, meta.total_length, timeout=min(10, remaining()),
+                    peers, _ = tracker_peers(trackers, getattr(meta, 'wire_hash', meta.info_hash), meta.total_length, timeout=min(10, remaining()),
                                              cancel=cancel, enough=60)
                     if not meta.private and len(peers) < 12 and self.get_setting('dht_enabled') != 'false':
-                        peers.extend(dht_peers(meta.info_hash, timeout=min(10, remaining()), cancel=cancel))
+                        peers.extend(dht_peers(getattr(meta, 'wire_hash', meta.info_hash), timeout=min(10, remaining()), cancel=cancel))
                 if file_index is None:
                     videos = [(index, item) for index, item in enumerate(meta.files)
                               if item['path'][-1].lower().endswith(('.mp4', '.mkv', '.avi', '.webm', '.mov', '.m4v', '.ts'))]
@@ -197,10 +197,10 @@ class TorrentEngine:
                     raise TorrentError('No usable torrent peers found')
                 if pool:
                     def rediscover():
-                        found, _ = tracker_peers(meta.trackers, meta.info_hash, meta.total_length,
+                        found, _ = tracker_peers(meta.trackers, getattr(meta, 'wire_hash', meta.info_hash), meta.total_length,
                                                  timeout=8, cancel=cancel, enough=120)
                         if not meta.private and self.get_setting('dht_enabled') != 'false':
-                            found.extend(dht_peers(meta.info_hash, timeout=8, cancel=cancel))
+                            found.extend(dht_peers(getattr(meta, 'wire_hash', meta.info_hash), timeout=8, cancel=cancel))
                         return found
                     pool.refresh(rediscover)
                 folder = os.path.join(self.cache_root, meta.info_hash.hex())
@@ -478,7 +478,7 @@ class TorrentEngine:
 
     def prepare_cached(self, info_hash, file_index, title=''):
         """Play a selected saved file without discovery, trackers or webseeds."""
-        if not re.fullmatch(r'[a-f0-9]{40}', info_hash):
+        if not re.fullmatch(r'(?:[a-f0-9]{40}|[a-f0-9]{64})', info_hash):
             raise TorrentError('Invalid saved torrent identifier')
         with self.lock:
             self.stop()
