@@ -110,7 +110,7 @@ class PeerSession:
                 self.channel.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             except OSError:
                 pass
-            reserved = handshake(self.channel, meta.info_hash, time.monotonic() + HANDSHAKE_TIMEOUT, fast=True)
+            reserved = handshake(self.channel, getattr(meta, 'wire_hash', meta.info_hash), time.monotonic() + HANDSHAKE_TIMEOUT, fast=True)
             self.fast = bool(reserved[7] & 0x04)
             hello = bytearray()
             if self.fast:
@@ -937,10 +937,13 @@ class Swarm:
                 raise TorrentError('Cancelled')
             if job.abandoned:
                 raise Abandoned('Abandoned read-ahead piece')
-            if hashlib.sha1(job.buffer).digest() == self.meta.hashes[job.index]:
+            try:
+                verified = self.meta.verify(job.index, bytes(job.buffer))
+            except TorrentError:
+                self._failed(job)
+            else:
                 self._settle(job)
-                return job.buffer
-            self._failed(job)
+                return verified
 
     def _settle(self, job):
         culprits = set()
@@ -961,7 +964,7 @@ class Swarm:
                 self._ban(peer)
 
     def _failed(self, job):
-        """A piece failed SHA-1: find out who sent the bad block before trusting anyone."""
+        """A piece failed its metainfo integrity check: identify bad block contributors."""
         job.failures += 1
         self.counters['hash_failures'] += 1
         culprit = None
@@ -987,7 +990,7 @@ class Swarm:
         if culprit is not None:
             self._ban(culprit)
         if job.failures >= 4:
-            raise TorrentError('Piece SHA-1 verification failed')
+            raise TorrentError('Piece integrity verification failed')
         outbox = {}
         with self.lock:
             if job.pinned is None and job.suspects is not None:
