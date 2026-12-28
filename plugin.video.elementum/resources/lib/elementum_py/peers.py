@@ -57,9 +57,10 @@ def _frame(payload):
 class PeerSession:
     """One TCP connection: wire parsing here, every decision in the Swarm."""
 
-    def __init__(self, meta, address, cancel=None, owner=None):
+    def __init__(self, meta, address, cancel=None, owner=None, wire_hash=None):
         self.meta = meta
         self.address = address
+        self.wire_hash = wire_hash or getattr(meta, 'wire_hash', meta.info_hash)
         self.cancel = cancel or threading.Event()
         self.standalone = owner is None
         self.owner = Swarm(meta, self.cancel) if owner is None else owner
@@ -110,7 +111,7 @@ class PeerSession:
                 self.channel.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             except OSError:
                 pass
-            reserved = handshake(self.channel, getattr(meta, 'wire_hash', meta.info_hash), time.monotonic() + HANDSHAKE_TIMEOUT, fast=True)
+            reserved = handshake(self.channel, self.wire_hash, time.monotonic() + HANDSHAKE_TIMEOUT, fast=True)
             self.fast = bool(reserved[7] & 0x04)
             hello = bytearray()
             if self.fast:
@@ -1067,8 +1068,9 @@ class Swarm:
 class PeerPool:
     """Keeps enough useful connections alive and feeds them to the Swarm."""
 
-    def __init__(self, meta, addresses, cancel=None, priority=(), max_connections=MAX_CONNECTIONS):
+    def __init__(self, meta, addresses, cancel=None, priority=(), max_connections=MAX_CONNECTIONS, peer_wire_hashes=None):
         self.meta = meta
+        self.peer_wire_hashes = dict(peer_wire_hashes or getattr(meta, 'peer_wire_hashes', {}) or {})
         self.cancel = cancel or threading.Event()
         preferred = [address for address in dict.fromkeys(priority) if address in addresses][:8]
         remaining = [address for address in dict.fromkeys(addresses) if address not in preferred]
@@ -1137,7 +1139,8 @@ class PeerPool:
                     return
                 self.connecting += 1
             try:
-                session = PeerSession(self.meta, address, self.cancel, self.swarm)
+                session = PeerSession(self.meta, address, self.cancel, self.swarm,
+                                      self.peer_wire_hashes.get(address))
                 with self.lock:
                     if self.closed:
                         session.close()
