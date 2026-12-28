@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, quote_from_bytes, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from .core import Metainfo, TorrentError, _receive, bdecode, bencode
+from .bep52 import parse_btmh
 
 BOOTSTRAP = (('router.bittorrent.com', 6881), ('router.utorrent.com', 6881),
              ('dht.transmissionbt.com', 6881), ('dht.libtorrent.org', 25401),
@@ -130,26 +131,34 @@ def parse_magnet(uri):
     if not isinstance(uri, str) or len(uri) > 65536 or not uri.startswith('magnet:?'):
         raise TorrentError('Invalid magnet URI')
     values = parse_qs(urlsplit(uri).query, max_num_fields=128)
-    hashes = []
+    v1_hashes, v2_hashes = [], []
     for xt in values.get('xt', []):
-        if not xt.lower().startswith('urn:btih:'):
-            continue
-        value = xt[9:]
-        try:
-            digest = bytes.fromhex(value) if len(value) == 40 else base64.b32decode(value.upper()) if len(value) == 32 else b''
-        except (ValueError, base64.binascii.Error):
-            raise TorrentError('Invalid BitTorrent v1 magnet hash')
-        if len(digest) != 20:
-            raise TorrentError('Invalid BitTorrent v1 magnet hash')
-        hashes.append(digest)
-    if not hashes or len(set(hashes)) != 1:
-        raise TorrentError('A magnet must contain one unambiguous v1 hash')
+        topic = xt.lower()
+        if topic.startswith('urn:btih:'):
+            value = xt[9:]
+            try:
+                digest = bytes.fromhex(value) if len(value) == 40 else base64.b32decode(value.upper()) if len(value) == 32 else b''
+            except (ValueError, base64.binascii.Error):
+                raise TorrentError('Invalid BitTorrent v1 magnet hash')
+            if len(digest) != 20:
+                raise TorrentError('Invalid BitTorrent v1 magnet hash')
+            v1_hashes.append(digest)
+        elif topic.startswith('urn:btmh:'):
+            v2_hashes.append(parse_btmh(xt))
+    if len(set(v1_hashes)) > 1 or len(set(v2_hashes)) > 1:
+        raise TorrentError('A magnet must contain unambiguous torrent hashes')
+    if not v1_hashes and not v2_hashes:
+        raise TorrentError('Magnet has no supported BitTorrent info hash')
+    if v1_hashes and v2_hashes:
+        raise TorrentError('Hybrid v1/v2 magnet links are not yet supported; use the .torrent file')
+    digest = v1_hashes[0] if v1_hashes else v2_hashes[0]
     trackers = []
     for url in values.get('tr', [])[:32]:
         parsed = urlsplit(url)
         if parsed.scheme in ('http', 'https', 'udp') and parsed.hostname and not parsed.username and url not in trackers:
             trackers.append(url)
-    return {'info_hash': hashes[0], 'trackers': trackers, 'name': values.get('dn', [''])[0]}
+    return {'info_hash': digest, 'wire_hash': digest[:20], 'is_v2': len(digest) == 32,
+            'trackers': trackers, 'name': values.get('dn', [''])[0]}
 
 
 def http_tracker(url, info_hash, identity, left=0, timeout=8, allow_local=False):
@@ -443,8 +452,9 @@ def handshake(channel, info_hash, deadline, extended=True, fast=False):
 
 def fetch_metadata(info_hash, address, trackers=(), timeout=10):
     deadline = time.monotonic() + timeout
+    wire_hash = info_hash[:20] if len(info_hash) == 32 else info_hash
     with socket.create_connection(address, timeout=min(3, timeout)) as channel:
-        reserved = handshake(channel, info_hash, deadline)
+        reserved = handshake(channel, wire_hash, deadline)
         if not reserved[5] & 0x10:
             raise TorrentError('Peer does not support metadata exchange')
         send_message(channel, b'\x14\x00' + bencode({b'm': {b'ut_metadata': 1}, b'v': b'ElementumPython/0.2'}))
@@ -491,7 +501,10 @@ def fetch_metadata(info_hash, address, trackers=(), timeout=10):
             pieces[index] = content
             pending.remove(index)
         info = b''.join(pieces[index] for index in range(count))
-        if hashlib.sha1(info).digest() != info_hash:
+        if len(info_hash) == 32:
+            if hashlib.sha256(info).digest() != info_hash:
+                raise TorrentError('V2 metadata SHA-256 verification failed')
+        elif hashlib.sha1(info).digest() != info_hash:
             raise TorrentError('Metadata info-hash verification failed')
         decoded = bdecode(info)
         envelope = {b'info': decoded}
@@ -512,6 +525,7 @@ def resolve_magnet(uri, timeout=45, cancel=None, explicit_peers=(), allow_local=
     if cancel is not None and cancel.is_set():
         raise TorrentError('Cancelled')
     info_hash = parsed['info_hash']
+    wire_hash = parsed.get('wire_hash', info_hash[:20])
     # A magnet does not say whether its torrent is private; DHT is already
     # used here, so the built-in public trackers reveal nothing more.
     trackers = with_public_trackers(parsed['trackers'])
@@ -558,10 +572,10 @@ def resolve_magnet(uri, timeout=45, cancel=None, explicit_peers=(), allow_local=
         schedule(explicit_peers)
         # Peers are tried for metadata the moment one tracker or DHT node names
         # them, not after the slowest tracker has timed out.
-        futures[discovery.submit(tracker_peers, trackers, info_hash, timeout=min(8, timeout),
+        futures[discovery.submit(tracker_peers, trackers, wire_hash, timeout=min(8, timeout),
                                  allow_local=allow_local, cancel=combined_cancel, found=arrivals.put)] = 'tracker'
         if use_dht:
-            futures[discovery.submit(dht_peers, info_hash, timeout=min(12, timeout), bootstrap=bootstrap,
+            futures[discovery.submit(dht_peers, wire_hash, timeout=min(12, timeout), bootstrap=bootstrap,
                                      allow_local=allow_local, cancel=combined_cancel, found=arrivals.put)] = 'dht'
         while futures and time.monotonic() < deadline:
             if cancel is not None and cancel.is_set():
