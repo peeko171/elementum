@@ -1,12 +1,15 @@
 """Unit tests for the standalone BEP 52 metainfo primitives."""
 
 import hashlib
+import pathlib
+import sys
 import unittest
 
-from plugin.video.elementum.resources.lib.elementum_py.bep52 import (
-    V2Metainfo, merkle_root, parse_btmh,
-)
-from plugin.video.elementum.resources.lib.elementum_py.core import bencode, TorrentError
+LIB = pathlib.Path(__file__).resolve().parents[1] / "plugin.video.elementum" / "resources" / "lib"
+sys.path.insert(0, str(LIB))
+
+from elementum_py.bep52 import V2Metainfo, merkle_root, parse_btmh
+from elementum_py.core import bencode, TorrentError
 
 
 class Bep52Tests(unittest.TestCase):
