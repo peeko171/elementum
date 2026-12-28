@@ -483,6 +483,8 @@ def _v2_piece_layers(channel, info, deadline):
                 if not isinstance(root, bytes) or len(root) != 32:
                     raise TorrentError('Missing v2 file pieces root')
                 count = (length + piece_length - 1) // piece_length
+                if count > 200000:
+                    raise TorrentError('V2 file has too many pieces for this streaming client')
                 if root in roots and roots[root] != count:
                     raise TorrentError('Conflicting v2 file piece-layer lengths')
                 roots[root] = count
