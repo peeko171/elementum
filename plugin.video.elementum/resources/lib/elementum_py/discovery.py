@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, quote_from_bytes, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from .core import Metainfo, TorrentError, _receive, bdecode, bencode
-from .bep52 import parse_btmh
+from .bep52 import parse_btmh, merkle_root, _zero_piece_root
 
 BOOTSTRAP = (('router.bittorrent.com', 6881), ('router.utorrent.com', 6881),
              ('dht.transmissionbt.com', 6881), ('dht.libtorrent.org', 25401),
@@ -450,6 +450,88 @@ def handshake(channel, info_hash, deadline, extended=True, fast=False):
     return response[20:28]
 
 
+def _v2_piece_layers(channel, info, deadline):
+    """Fetch missing BEP 52 piece layers and authenticate them against file roots.
+
+    Requests are split into aligned power-of-two ranges of at most 512 hashes.
+    The complete returned layer is then reduced locally to the file's pieces
+    root, so untrusted peers cannot substitute piece hashes.
+    """
+    piece_length = info.get(b'piece length')
+    if type(piece_length) is not int or piece_length < 16384 or piece_length & (piece_length - 1):
+        raise TorrentError('Invalid v2 piece length')
+    blocks_per_piece = piece_length // 16384
+    base_layer = blocks_per_piece.bit_length() - 1
+    tree = info.get(b'file tree')
+    if not isinstance(tree, dict):
+        raise TorrentError('Invalid v2 file tree')
+    roots = {}
+
+    def walk(node):
+        if not isinstance(node, dict):
+            raise TorrentError('Invalid v2 file-tree node')
+        leaf = node.get(b'')
+        if leaf is not None:
+            if not isinstance(leaf, dict):
+                raise TorrentError('Invalid v2 file entry')
+            length = leaf.get(b'length')
+            root = leaf.get(b'pieces root')
+            if type(length) is not int or length < 0:
+                raise TorrentError('Invalid v2 file length')
+            if length > piece_length:
+                if not isinstance(root, bytes) or len(root) != 32:
+                    raise TorrentError('Missing v2 file pieces root')
+                count = (length + piece_length - 1) // piece_length
+                if root in roots and roots[root] != count:
+                    raise TorrentError('Conflicting v2 file piece-layer lengths')
+                roots[root] = count
+            return
+        for child in node.values():
+            walk(child)
+
+    walk(tree)
+    result = {}
+    zero_piece = _zero_piece_root(blocks_per_piece)
+    for root, count in roots.items():
+        hashes = []
+        index = 0
+        while index < count:
+            remaining = count - index
+            length = min(512, 1 << (remaining.bit_length() - 1))
+            while length > 1 and index % length:
+                length //= 2
+            if length < 2:
+                length = 2
+            request = (b'\x15' + root + struct.pack('!IIII', base_layer, index, length, 0))
+            send_message(channel, request)
+            while True:
+                message = read_message(channel, deadline)
+                if not message:
+                    continue
+                if message[0] == 23:
+                    raise TorrentError('Peer rejected v2 piece-layer request')
+                if message[0] != 22:
+                    continue
+                if len(message) < 49:
+                    raise TorrentError('Truncated v2 hashes response')
+                response_root = message[1:33]
+                response_base, response_index, response_length, proof_layers = struct.unpack('!IIII', message[33:49])
+                if (response_root != root or response_base != base_layer or response_index != index
+                        or response_length != length or proof_layers != 0):
+                    raise TorrentError('Unmatched v2 hashes response')
+                payload = message[49:]
+                if len(payload) != length * 32:
+                    raise TorrentError('Invalid v2 hashes payload length')
+                hashes.extend(payload[offset:offset + 32] for offset in range(0, len(payload), 32))
+                break
+            index += length
+        hashes = hashes[:count]
+        if merkle_root(hashes, pad=zero_piece) != root:
+            raise TorrentError('V2 piece-layer Merkle root verification failed')
+        result[root] = b''.join(hashes)
+    return result
+
+
 def fetch_metadata(info_hash, address, trackers=(), timeout=10):
     deadline = time.monotonic() + timeout
     wire_hash = info_hash[:20] if len(info_hash) == 32 else info_hash
@@ -508,6 +590,10 @@ def fetch_metadata(info_hash, address, trackers=(), timeout=10):
             raise TorrentError('Metadata info-hash verification failed')
         decoded = bdecode(info)
         envelope = {b'info': decoded}
+        if len(info_hash) == 32 and decoded.get(b'meta version') == 2:
+            layers = _v2_piece_layers(channel, decoded, deadline)
+            if layers:
+                envelope[b'piece layers'] = layers
         if trackers:
             envelope[b'announce'] = trackers[0].encode('utf-8')
             envelope[b'announce-list'] = [[url.encode('utf-8')] for url in trackers]
