@@ -9,8 +9,6 @@ on:
       - 'plugin.video.elementum/**'
       - 'script.elementum.burst/**'
       - 'repository.peeko171/**'
-      - '.github/workflows/build-addons.yml'
-      - '.github/workflows/build-kodi-repository.yml'
 
 permissions:
   contents: write
@@ -99,6 +97,8 @@ jobs:
               # Also publish the standard Kodi repository package layout.
               package_dir = repository_output / addon_id
               package_dir.mkdir(parents=True, exist_ok=True)
+              for stale in package_dir.glob(f"{addon_id}-*.zip"):
+                  stale.unlink()
               repo_zip = package_dir / f"{addon_id}-{version}.zip"
               zip_folder(source, repo_zip, addon_id)
               print(f"Built {repo_zip}")
