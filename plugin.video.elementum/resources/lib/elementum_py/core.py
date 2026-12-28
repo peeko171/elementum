@@ -197,8 +197,11 @@ class Metainfo:
             if path in names:
                 raise TorrentError('Duplicate file path')
             names.add(path)
+            attr = entry.get(b'attr', b'')
+            if not isinstance(attr, bytes):
+                raise TorrentError('Invalid file attributes')
             self.files.append({'path': path, 'length': length, 'offset': self.total_length,
-                               'attr': entry.get(b'attr', b'')})
+                               'attr': attr})
             self.total_length += length
         if not self.total_length or len(self.hashes) != (
                 self.total_length + self.piece_length - 1) // self.piece_length:
