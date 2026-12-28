@@ -149,15 +149,16 @@ def parse_magnet(uri):
         raise TorrentError('A magnet must contain unambiguous torrent hashes')
     if not v1_hashes and not v2_hashes:
         raise TorrentError('Magnet has no supported BitTorrent info hash')
-    if v1_hashes and v2_hashes:
-        raise TorrentError('Hybrid v1/v2 magnet links are not yet supported; use the .torrent file')
     digest = v1_hashes[0] if v1_hashes else v2_hashes[0]
     trackers = []
     for url in values.get('tr', [])[:32]:
         parsed = urlsplit(url)
         if parsed.scheme in ('http', 'https', 'udp') and parsed.hostname and not parsed.username and url not in trackers:
             trackers.append(url)
-    return {'info_hash': digest, 'wire_hash': digest[:20], 'is_v2': len(digest) == 32,
+    return {'info_hash': digest, 'wire_hash': digest[:20],
+            'is_v2': len(digest) == 32 or bool(v2_hashes),
+            'v2_info_hash': v2_hashes[0] if v2_hashes else None,
+            'is_hybrid': bool(v1_hashes and v2_hashes),
             'trackers': trackers, 'name': values.get('dn', [''])[0]}
 
 
@@ -532,7 +533,7 @@ def _v2_piece_layers(channel, info, deadline):
     return result
 
 
-def fetch_metadata(info_hash, address, trackers=(), timeout=10):
+def fetch_metadata(info_hash, address, trackers=(), timeout=10, expected_v2_hash=None):
     deadline = time.monotonic() + timeout
     wire_hash = info_hash[:20] if len(info_hash) == 32 else info_hash
     with socket.create_connection(address, timeout=min(3, timeout)) as channel:
@@ -588,9 +589,11 @@ def fetch_metadata(info_hash, address, trackers=(), timeout=10):
                 raise TorrentError('V2 metadata SHA-256 verification failed')
         elif hashlib.sha1(info).digest() != info_hash:
             raise TorrentError('Metadata info-hash verification failed')
+        if expected_v2_hash is not None and hashlib.sha256(info).digest() != expected_v2_hash:
+            raise TorrentError('Hybrid v2 metadata SHA-256 verification failed')
         decoded = bdecode(info)
         envelope = {b'info': decoded}
-        if len(info_hash) == 32 and decoded.get(b'meta version') == 2:
+        if decoded.get(b'meta version') == 2:
             layers = _v2_piece_layers(channel, decoded, deadline)
             if layers:
                 envelope[b'piece layers'] = layers
@@ -636,7 +639,8 @@ def resolve_magnet(uri, timeout=45, cancel=None, explicit_peers=(), allow_local=
         remaining = deadline - time.monotonic()
         if remaining <= 0 or combined_cancel.is_set():
             raise TorrentError('Cancelled')
-        return fetch_metadata(info_hash, address, trackers, min(8, remaining)), address
+        return fetch_metadata(info_hash, address, trackers, min(8, remaining),
+                              expected_v2_hash=parsed.get('v2_info_hash')), address
 
     if known is not None and known.info_hash != info_hash:
         known = None
