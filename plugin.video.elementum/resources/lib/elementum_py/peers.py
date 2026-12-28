@@ -233,6 +233,10 @@ class PeerSession:
             self.owner.changed(self)
         elif kind == 20:
             self._extended(payload)
+        elif kind == 21 and len(payload) == 49:
+            # This client is download-only. Explicitly reject BEP 52 hash
+            # requests rather than leaving a remote peer waiting indefinitely.
+            self._send(_frame(b'\\x17' + bytes(payload[1:])))
         elif self.fast:
             if kind == 14 and len(payload) == 1:
                 self.known = self.complete = True
