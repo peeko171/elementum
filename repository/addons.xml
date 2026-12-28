@@ -41,7 +41,7 @@
             <screenshot>resources/screenshots/webui.png</screenshot>
         </assets>
     </extension>
-</addon><addon id="script.elementum.burst" name="Elementum [COLOR FFFF6B00]Burst[/COLOR]" version="0.0.103"><requires>
+</addon><addon id="script.elementum.burst" name="Peeko171's Elementum Burst" version="0.0.103"><requires>
         <import addon="xbmc.python" version="3.0.0" />
         <import addon="plugin.video.elementum" optional="true" />
         <import addon="script.module.requests" />
