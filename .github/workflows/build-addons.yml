@@ -43,7 +43,7 @@ jobs:
 
           for path in files:
               source = path.read_text(encoding="utf-8")
-              match = re.search(r'(<addon\\b[^>]*\\bversion=")(\\d+)\\.(\\d+)\\.(\\d+)(")', source)
+              match = re.search(r'(<addon\b[^>]*\bversion=")(\d+)\.(\d+)\.(\d+)(")', source)
               if not match:
                   raise SystemExit(f"Could not find a three-part addon version in {path}")
               major, minor, patch = map(int, match.group(2, 3, 4))
