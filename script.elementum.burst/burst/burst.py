@@ -494,6 +494,8 @@ def extract_torrents(provider, client):
                 t = Thread(target=extract_subpage, args=(q, name, torrent, size, seeds, peers, info_hash, referer))
                 threads.append(t)
             else:
+                if not torrent and info_hash:
+                    torrent = _magnet_from_info_hash(info_hash)
                 yield (name, info_hash, torrent, size, seeds, peers)
         except Exception as e:
             log.error("[%s] Got an exception while parsing results: %s" % (provider, repr(e)))
@@ -642,6 +644,8 @@ def extract_from_api(provider, client):
             peers = get_nested_value(result, api_format['peers'], None)
             if isinstance(peers, str) and peers.isdigit():
                 peers = int(peers)
+        if not torrent and info_hash:
+            torrent = _magnet_from_info_hash(info_hash)
         yield (name, info_hash, torrent, size, seeds, peers, source)
 
 
