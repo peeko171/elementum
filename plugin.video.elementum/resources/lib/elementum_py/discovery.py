@@ -607,21 +607,22 @@ def fetch_metadata(info_hash, address, trackers=(), timeout=10, expected_v2_hash
 
 def resolve_magnet(uri, timeout=45, cancel=None, explicit_peers=(), allow_local=False,
                    use_dht=True, bootstrap=BOOTSTRAP, diagnostics=None, known=None):
-    """Verified metadata and candidate peers for a magnet.
-
-    ``known`` is metadata verified in an earlier session. It is returned as it
-    is, and only peers are looked for: about forty, or eight seconds.
-    """
+    """Resolve v1, v2, and hybrid magnets across their advertised swarm identities."""
     parsed = parse_magnet(uri)
     if cancel is not None and cancel.is_set():
         raise TorrentError('Cancelled')
     info_hash = parsed['info_hash']
-    wire_hash = parsed.get('wire_hash', info_hash[:20])
-    # A magnet does not say whether its torrent is private; DHT is already
-    # used here, so the built-in public trackers reveal nothing more.
     trackers = with_public_trackers(parsed['trackers'])
+    if parsed.get('is_hybrid'):
+        swarm_hashes = [info_hash, parsed['v2_info_hash']]
+    elif parsed.get('is_v2'):
+        swarm_hashes = [parsed.get('v2_info_hash') or info_hash]
+    else:
+        swarm_hashes = [info_hash]
+    swarm_hashes = list(dict.fromkeys(swarm_hashes))
+    identities = {digest: digest[:20] if len(digest) == 32 else digest for digest in swarm_hashes}
     deadline = time.monotonic() + timeout
-    peers, scheduled = [], set()
+    peers, scheduled, peer_wire_hashes = [], set(), {}
     arrivals = queue.Queue()
     errors = Counter()
     stopped = threading.Event()
@@ -631,18 +632,16 @@ def resolve_magnet(uri, timeout=45, cancel=None, explicit_peers=(), allow_local=
             return stopped.is_set() or bool(cancel is not None and cancel.is_set())
 
     combined_cancel = Cancellation()
-    discovery = concurrent.futures.ThreadPoolExecutor(max_workers=2)
-    # Most announced addresses are stale; the first live peer answers within a
-    # second, so many are tried together instead of twelve at a time.
+    discovery = concurrent.futures.ThreadPoolExecutor(max_workers=max(2, len(swarm_hashes) * 2))
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=32)
     futures = {}
 
-    def metadata(address):
+    def metadata(address, swarm_hash):
         remaining = deadline - time.monotonic()
         if remaining <= 0 or combined_cancel.is_set():
             raise TorrentError('Cancelled')
-        return fetch_metadata(info_hash, address, trackers, min(8, remaining),
-                              expected_v2_hash=parsed.get('v2_info_hash')), address
+        return fetch_metadata(swarm_hash, address, trackers, min(8, remaining),
+                              expected_v2_hash=parsed.get('v2_info_hash')), address, identities[swarm_hash]
 
     if known is not None and known.info_hash != info_hash:
         known = None
@@ -650,57 +649,67 @@ def resolve_magnet(uri, timeout=45, cancel=None, explicit_peers=(), allow_local=
         known.trackers = trackers
         deadline = time.monotonic() + min(timeout, 8)
 
-    def schedule(addresses):
-        candidates = list(dict.fromkeys(addresses))
-        random.SystemRandom().shuffle(candidates)
-        for address in candidates:
+    def schedule(addresses, swarm_hash):
+        for address in dict.fromkeys(addresses):
             if address not in peers and len(peers) < 200:
                 peers.append(address)
-            if known is None and address not in scheduled and len(scheduled) < 160:
-                scheduled.add(address)
-                futures[executor.submit(metadata, address)] = 'metadata'
+                peer_wire_hashes[address] = identities[swarm_hash]
+            key = (address, swarm_hash)
+            if known is None and key not in scheduled and len(scheduled) < 320:
+                scheduled.add(key)
+                futures[executor.submit(metadata, address, swarm_hash)] = ('metadata', swarm_hash)
 
     try:
-        schedule(explicit_peers)
-        # Peers are tried for metadata the moment one tracker or DHT node names
-        # them, not after the slowest tracker has timed out.
-        futures[discovery.submit(tracker_peers, trackers, wire_hash, timeout=min(8, timeout),
-                                 allow_local=allow_local, cancel=combined_cancel, found=arrivals.put)] = 'tracker'
-        if use_dht:
-            futures[discovery.submit(dht_peers, wire_hash, timeout=min(12, timeout), bootstrap=bootstrap,
-                                     allow_local=allow_local, cancel=combined_cancel, found=arrivals.put)] = 'dht'
+        for swarm_hash in swarm_hashes:
+            schedule(explicit_peers, swarm_hash)
+            wire_hash = identities[swarm_hash]
+            futures[discovery.submit(
+                tracker_peers, trackers, wire_hash, timeout=min(8, timeout),
+                allow_local=allow_local, cancel=combined_cancel,
+                found=lambda batch, identity=wire_hash: arrivals.put((batch, identity))
+            )] = ('tracker', swarm_hash)
+            if use_dht:
+                futures[discovery.submit(
+                    dht_peers, wire_hash, timeout=min(12, timeout), bootstrap=bootstrap,
+                    allow_local=allow_local, cancel=combined_cancel
+                )] = ('dht', swarm_hash)
         while futures and time.monotonic() < deadline:
             if cancel is not None and cancel.is_set():
                 raise TorrentError('Cancelled')
             done, _ = concurrent.futures.wait(futures, timeout=0.2,
-                                                   return_when=concurrent.futures.FIRST_COMPLETED)
+                                               return_when=concurrent.futures.FIRST_COMPLETED)
             while True:
                 try:
-                    schedule(arrivals.get_nowait())
+                    batch, wire_hash = arrivals.get_nowait()
+                    identity_hash = next((digest for digest, wire in identities.items() if wire == wire_hash),
+                                         swarm_hashes[0])
+                    schedule(batch, identity_hash)
                 except queue.Empty:
                     break
             if known is not None and len(peers) >= 40:
                 break
             for future in done:
-                kind = futures.pop(future)
+                kind, swarm_hash = futures.pop(future)
                 try:
                     result = future.result()
                     if kind == 'metadata':
-                        meta, successful_peer = result
+                        meta, successful_peer, peer_wire_hash = result
+                        peer_wire_hashes[successful_peer] = peer_wire_hash
+                        meta.peer_wire_hashes = dict(peer_wire_hashes)
                         meta.metadata_peers = (successful_peer,)
                         if diagnostics is not None:
                             diagnostics.update({'candidate_peers': len(peers), 'metadata_verified': True,
-                                                'responsive_peer_prioritized': True})
+                                                'responsive_peer_prioritized': True,
+                                                'swarm_identity': 'v2' if len(swarm_hash) == 32 else 'v1'})
                         return meta, [successful_peer] + [peer for peer in peers if peer != successful_peer]
                     if kind == 'tracker':
                         result, tracker_errors = result
                         errors.update(tracker_errors)
-                    schedule(result)
+                    schedule(result, swarm_hash)
                 except Exception as error:
-                    # One malformed reply from a peer, tracker or DHT node is never
-                    # a reason to give up on the others.
                     errors[type(error).__name__ + ': ' + str(error)[:100]] += 1
         if known is not None and peers:
+            known.peer_wire_hashes = dict(peer_wire_hashes)
             if diagnostics is not None:
                 diagnostics.update({'candidate_peers': len(peers), 'metadata_verified': True, 'saved_metadata': True})
             return known, peers
