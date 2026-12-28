@@ -317,6 +317,7 @@ def extract_torrents(provider, client):
     description_search = get_search_query(definition, "description")
     torrent_search = get_search_query(definition, "torrent")
     info_hash_search = get_search_query(definition, "infohash")
+    info_hash_v2_search = get_search_query(definition, "infohash_v2")
     size_search = get_search_query(definition, "size")
     seeds_search = get_search_query(definition, "seeds")
     peers_search = get_search_query(definition, "peers")
@@ -412,6 +413,9 @@ def extract_torrents(provider, client):
             seeds = eval(compiled(seeds_search)) if seeds_search else ""
             peers = eval(compiled(peers_search)) if peers_search else ""
             info_hash = eval(compiled(info_hash_search)) if info_hash_search else ""
+            info_hash_v2 = eval(compiled(info_hash_v2_search)) if info_hash_v2_search else ""
+            if info_hash_v2:
+                info_hash = {'info_hash': info_hash, 'btmh': info_hash_v2}
             referer = eval(compiled(referer_search)) if referer_search else ""
 
             if 'magnet:?' in torrent:
@@ -628,6 +632,11 @@ def extract_from_api(provider, client):
                 log.debug("[%s] Torrent with headers: %s" % (provider, repr(torrent)))
         if 'info_hash' in api_format:
             info_hash = get_nested_value(result, api_format['info_hash'], '') or ''
+        v2_hash_path = api_format.get('info_hash_v2') or api_format.get('btmh')
+        if v2_hash_path:
+            v2_hash = get_nested_value(result, v2_hash_path, '') or ''
+            if v2_hash:
+                info_hash = {'info_hash': info_hash, 'btmh': v2_hash}
         if 'quality' in api_format:  # Again quite specific to YTS and AniLibria
             name = "%s - %s" % (name, get_nested_value(result, api_format['quality'], ""))
         if 'size' in api_format:
