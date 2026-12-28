@@ -11,6 +11,7 @@ from .core import TorrentError, bdecode, bencode, _component
 
 BLOCK_SIZE = 16 * 1024
 HASH_SIZE = 32
+MAX_PIECES = 200000
 MULTIHASH_SHA256 = b"\x12\x20"
 
 
@@ -106,9 +107,9 @@ class V2Metainfo:
         self.name = _component(info.get(b"name"))
         self.piece_length = info.get(b"piece length")
         if (type(self.piece_length) is not int or
-                self.piece_length < BLOCK_SIZE or
+                not BLOCK_SIZE <= self.piece_length <= 64 * 1024 * 1024 or
                 self.piece_length & (self.piece_length - 1)):
-            raise TorrentError("V2 piece length must be a power of two of at least 16 KiB")
+            raise TorrentError("V2 piece length must be a power of two from 16 KiB to 64 MiB")
         self.blocks_per_piece = self.piece_length // BLOCK_SIZE
         tree = info.get(b"file tree")
         if not isinstance(tree, dict) or not tree:
@@ -122,6 +123,8 @@ class V2Metainfo:
             raise TorrentError("V2 torrent contains no files")
         if len(self.files) > 10000:
             raise TorrentError("Too many v2 files")
+        if (self.total_length + self.piece_length - 1) // self.piece_length > MAX_PIECES:
+            raise TorrentError("V2 torrent has too many pieces for this streaming client")
         layers = root.get(b"piece layers", {})
         if not isinstance(layers, dict):
             raise TorrentError("Invalid v2 piece layers")
