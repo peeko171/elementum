@@ -535,7 +535,8 @@ def _v2_piece_layers(channel, info, deadline):
     return result
 
 
-def fetch_metadata(info_hash, address, trackers=(), timeout=10, expected_v2_hash=None):
+def fetch_metadata(info_hash, address, trackers=(), timeout=10, expected_v2_hash=None,
+                   expected_v1_hash=None):
     deadline = time.monotonic() + timeout
     wire_hash = info_hash[:20] if len(info_hash) == 32 else info_hash
     with socket.create_connection(address, timeout=min(3, timeout)) as channel:
@@ -593,6 +594,8 @@ def fetch_metadata(info_hash, address, trackers=(), timeout=10, expected_v2_hash
             raise TorrentError('Metadata info-hash verification failed')
         if expected_v2_hash is not None and hashlib.sha256(info).digest() != expected_v2_hash:
             raise TorrentError('Hybrid v2 metadata SHA-256 verification failed')
+        if expected_v1_hash is not None and hashlib.sha1(info).digest() != expected_v1_hash:
+            raise TorrentError('Hybrid v1 metadata SHA-1 verification failed')
         decoded = bdecode(info)
         envelope = {b'info': decoded}
         if decoded.get(b'meta version') == 2:
@@ -641,7 +644,9 @@ def resolve_magnet(uri, timeout=45, cancel=None, explicit_peers=(), allow_local=
         if remaining <= 0 or combined_cancel.is_set():
             raise TorrentError('Cancelled')
         return fetch_metadata(swarm_hash, address, trackers, min(8, remaining),
-                              expected_v2_hash=parsed.get('v2_info_hash')), address, identities[swarm_hash]
+                              expected_v2_hash=parsed.get('v2_info_hash'),
+                              expected_v1_hash=info_hash if parsed.get('is_hybrid') else None), \
+               address, identities[swarm_hash]
 
     if known is not None and known.info_hash != info_hash:
         known = None
