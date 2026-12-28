@@ -21,12 +21,37 @@ concurrency:
 
 jobs:
   build:
+    if: github.actor != 'github-actions[bot]'
     runs-on: ubuntu-latest
     steps:
       - name: Check out the triggering commit
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Increment addon versions by 0.0.1
+        run: |
+          python - <<'PY'
+          import pathlib
+          import re
+
+          files = (
+              pathlib.Path("plugin.video.elementum/addon.xml"),
+              pathlib.Path("script.elementum.burst/addon.xml"),
+              pathlib.Path("repository.peeko171/addon.xml"),
+          )
+
+          for path in files:
+              source = path.read_text(encoding="utf-8")
+              match = re.search(r'(<addon\\b[^>]*\\bversion=")(\\d+)\\.(\\d+)\\.(\\d+)(")', source)
+              if not match:
+                  raise SystemExit(f"Could not find a three-part addon version in {path}")
+              major, minor, patch = map(int, match.group(2, 3, 4))
+              updated = f"{major}.{minor}.{patch + 1}"
+              source = source[:match.start()] + match.group(1) + updated + match.group(5) + source[match.end():]
+              path.write_text(source, encoding="utf-8")
+              print(f"{path}: {major}.{minor}.{patch} -> {updated}")
+          PY
 
       - name: Validate addon metadata and Python syntax
         run: |
@@ -133,10 +158,11 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add plugin.video.elementum/addon.xml script.elementum.burst/addon.xml repository.peeko171/addon.xml
           git add -A -- ':(glob)plugin.video.elementum-*.zip' ':(glob)script.elementum.burst-*.zip' ':(glob)repository.peeko171-*.zip' repository/
           if git diff --cached --quiet; then
             echo "Generated packages and repository catalog are already up to date."
           else
-            git commit -m "Build Elementum, Burst, and Kodi repository packages"
+            git commit -m "Build Elementum, Burst, and Kodi repository packages [skip ci]"
             git push origin HEAD:main
           fi
