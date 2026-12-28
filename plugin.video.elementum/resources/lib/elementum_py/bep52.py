@@ -1,10 +1,8 @@
 """BitTorrent v2 metainfo primitives (BEP 52).
 
 This module deliberately keeps v2's 32-byte SHA-256 identity separate from
-its 20-byte wire/tracker identity.  It validates v2 file trees and piece
-layers and provides Merkle verification primitives.  The legacy download
-engine still needs v2 hash-proof wire integration before it can consume v2
-pieces; callers must not treat parsing as proof that a swarm is downloadable.
+its 20-byte wire/tracker identity. It validates v2 file trees, piece layers,
+and Merkle piece hashes for the existing streaming engine.
 """
 
 import hashlib
