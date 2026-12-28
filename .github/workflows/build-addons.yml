@@ -1,0 +1,82 @@
+name: Build addon ZIP packages
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'plugin.video.elementum/**'
+      - 'script.elementum.burst/**'
+      - '.github/workflows/build-addons.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Validate addon metadata and changed Python modules
+        run: |
+          python - <<'PY'
+          import pathlib
+          import xml.etree.ElementTree as ET
+          for path in (
+              "plugin.video.elementum/addon.xml",
+              "script.elementum.burst/addon.xml",
+          ):
+              root = ET.parse(path).getroot()
+              print(path, root.attrib["version"])
+          PY
+          python -m py_compile \
+            plugin.video.elementum/resources/lib/elementum_py/discovery.py \
+            plugin.video.elementum/resources/lib/elementum_py/peers.py \
+            plugin.video.elementum/resources/lib/elementum_py/engine.py \
+            plugin.video.elementum/resources/lib/elementum_py/core.py \
+            script.elementum.burst/burst/burst.py
+
+      - name: Build versioned ZIP files
+        run: |
+          python - <<'PY'
+          import pathlib
+          import zipfile
+          import xml.etree.ElementTree as ET
+
+          addons = (
+              ("plugin.video.elementum", "plugin.video.elementum"),
+              ("script.elementum.burst", "script.elementum.burst"),
+          )
+          for folder, addon_id in addons:
+              root = ET.parse(pathlib.Path(folder) / "addon.xml").getroot()
+              version = root.attrib["version"]
+              output = pathlib.Path(f"{addon_id}-{version}.zip")
+              with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+                  for path in sorted(pathlib.Path(folder).rglob("*")):
+                      if not path.is_file() or "__pycache__" in path.parts or path.suffix == ".pyc":
+                          continue
+                      archive.write(path, path.as_posix())
+              with zipfile.ZipFile(output) as archive:
+                  bad = archive.testzip()
+                  if bad:
+                      raise RuntimeError(f"{output}: corrupt member {bad}")
+              print(f"Built {output} ({output.stat().st_size} bytes)")
+          PY
+
+      - name: Commit rebuilt ZIP packages
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add plugin.video.elementum-0.3.6.zip script.elementum.burst-0.0.103.zip
+          if git diff --cached --quiet; then
+            echo "ZIP packages are already up to date."
+          else
+            git commit -m "Build Elementum 0.3.6 and Burst 0.0.103 ZIP packages"
+            git push origin HEAD:main
+          fi
