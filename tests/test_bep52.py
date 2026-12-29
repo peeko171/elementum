@@ -10,7 +10,7 @@ sys.path.insert(0, str(LIB))
 
 from elementum_py.bep52 import V2Metainfo, merkle_root, parse_btmh
 from elementum_py.core import bencode, TorrentError, Metainfo
-from elementum_py.discovery import parse_magnet
+from elementum_py.discovery import parse_magnet, _piece_layer_request_length
 
 
 class Bep52Tests(unittest.TestCase):
@@ -22,10 +22,35 @@ class Bep52Tests(unittest.TestCase):
         with self.assertRaises(TorrentError):
             parse_btmh("urn:btmh:1114" + ("00" * 20))
 
+    def test_piece_layer_ranges_do_not_overrun_odd_layers(self):
+        self.assertEqual(_piece_layer_request_length(0, 3), 2)
+        self.assertEqual(_piece_layer_request_length(2, 1), 1)
+        self.assertEqual(_piece_layer_request_length(5, 3), 1)
+        with self.assertRaises(TorrentError):
+            _piece_layer_request_length(0, 0)
+
     def test_merkle_root(self):
         left = hashlib.sha256(b"left").digest()
         right = hashlib.sha256(b"right").digest()
         self.assertEqual(merkle_root([left, right]), hashlib.sha256(left + right).digest())
+
+    def test_v2_webseed_and_tracker_urls(self):
+        payload = b"webseed test"
+        info = {
+            b"file tree": {
+                b"video.bin": {b"": {b"length": len(payload), b"pieces root": hashlib.sha256(payload).digest()}}
+            },
+            b"meta version": 2,
+            b"name": b"sample",
+            b"piece length": 16384,
+        }
+        torrent = V2Metainfo(bencode({
+            b"info": info,
+            b"url-list": [b"https://seed.example/video.bin"],
+            b"announce": b"https://tracker.example/announce",
+        }))
+        self.assertEqual(torrent.webseeds, ["https://seed.example/video.bin"])
+        self.assertEqual(torrent.trackers, ["https://tracker.example/announce"])
 
     def test_parse_and_verify_single_piece_v2_file(self):
         payload = b"hello v2"
