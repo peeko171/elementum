@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Elementum iOS — ZIP files</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 800px; margin: 2rem auto; padding: 0 1rem; color: #222; }
+    h1 { font-size: 1.5rem; }
+    ul { list-style: none; padding: 0; }
+    li { padding: 0.5rem 0; border-bottom: 1px solid #eee; }
+    a { color: #0366d6; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .meta { color: #666; font-size: 0.85rem; margin-left: 0.5rem; }
+    .status { color: #666; font-style: italic; }
+    .error { color: #d73a49; }
+  </style>
+</head>
+<body>
+  <h1>ZIP files in repository root</h1>
+  <p class="status" id="status">Loading…</p>
+  <ul id="list"></ul>
+
+  <script>
+    (async () => {
+      const status = document.getElementById('status');
+      const list = document.getElementById('list');
+      // Resolve owner/repo from the GitHub Pages URL when possible, else fall back.
+      const host = location.hostname; // e.g. peeko171.github.io
+      const owner = host.split('.')[0];
+      const repo = location.pathname.split('/').filter(Boolean)[0] || 'elementum-ios';
+
+      let entries;
+      try {
+        const res = await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/`, {
+          headers: { 'Accept': 'application/vnd.github+json' }
+        });
+        if (!res.ok) throw new Error(`GitHub API ${res.status}`);
+        entries = await res.json();
+      } catch (e) {
+        status.textContent = 'Failed to load file list: ' + e.message;
+        status.classList.add('error');
+        return;
+      }
+
+      const zips = (Array.isArray(entries) ? entries : [])
+        .filter(e => e.type === 'file' && /\.zip$/i.test(e.name))
+        .sort((a, b) => a.name.localeCompare(b.name));
+
+      if (zips.length === 0) {
+        status.textContent = 'No .zip files found.';
+        return;
+      }
+      status.textContent = `${zips.length} zip file(s)`;
+
+      for (const z of zips) {
+        const li = document.createElement('li');
+        const a = document.createElement('a');
+        a.href = z.download_url || z.path;
+        a.textContent = z.name;
+        li.appendChild(a);
+        if (z.size) {
+          const span = document.createElement('span');
+          span.className = 'meta';
+          span.textContent = `(${(z.size / 1024 / 1024).toFixed(2)} MB)`;
+          li.appendChild(span);
+        }
+        list.appendChild(li);
+      }
+    })();
+  </script>
+</body>
+</html>
