@@ -76,7 +76,9 @@ jobs:
             plugin.video.elementum/resources/lib/elementum_py/peers.py \
             plugin.video.elementum/resources/lib/elementum_py/engine.py \
             plugin.video.elementum/resources/lib/elementum_py/core.py \
+            plugin.video.elementum/resources/lib/elementum_py/bep52.py \
             script.elementum.burst/burst/burst.py
+          python -m unittest discover -s tests -p 'test_bep52.py' -v
 
       - name: Build addon ZIPs and Kodi repository catalog
         run: |
