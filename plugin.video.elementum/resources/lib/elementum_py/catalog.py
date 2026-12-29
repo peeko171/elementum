@@ -161,5 +161,6 @@ def media_item(item, kind):
         result['uniqueids']['imdb'] = item['imdb_id']
     result['context_menu'] = [
         ['LOCALIZE[30579]', 'RunPlugin(' + plugin_url('/settings/plugin.video.elementum') + ')'],
-        ['Add to library', 'RunPlugin(' + plugin_url('/library/{}/add/{}'.format(kind, identifier)) + ')']]
+        ['Add to library', 'RunPlugin(' + plugin_url('/library/{}/add/{}'.format(kind, identifier)) + ')'],
+        ['Mark as watched', 'RunPlugin(' + plugin_url('/watched/{}/add/{}'.format(kind, identifier)) + ')']]
     return result

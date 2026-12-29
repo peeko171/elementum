@@ -359,6 +359,10 @@ def run():
                         kodi.notify('Playback stopped early; resuming at the same position')
                         kodi.rpc('Player.Open',{'item':{'file':request}})
                         continue
+                if player.ended and not premature_end(last_position, last_duration):
+                    # Natural completion (not a user stop, not a premature-end resume).
+                    if kodi.setting('mark_watched') == 'true':
+                        backend.mark_watched(backend.playback_query)
                 kodi.clear_ids(published_ids)
                 published_ids = {}
                 backend.engine.stop()

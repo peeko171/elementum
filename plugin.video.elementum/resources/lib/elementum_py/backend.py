@@ -73,6 +73,32 @@ class Backend:
                 json.dump(self.state, handle)
             os.replace(temporary, self.state_path)
 
+    def mark_watched(self, media):
+        """Record a finished movie or episode in the local watched list, once.
+
+        ``media`` is the playback query dict built in ``play``: keys like
+        ``show``/``season``/``episode`` for an episode, or ``tmdb``/``type``
+        for a movie. A show-level entry (``show`` without season/episode) is
+        also supported for manual marking from the context menu. Duplicates
+        are ignored so re-watching does not spam the list or churn the state
+        file.
+        """
+        if media.get('show') and media.get('season') is not None and media.get('episode') is not None:
+            key = ('show', str(media['show']), str(media['season']), str(media['episode']))
+        elif media.get('tmdb') and media.get('type') == 'movie':
+            key = ('movie', str(media['tmdb']))
+        elif media.get('show'):
+            key = ('show', str(media['show']))
+        else:
+            return  # Nothing identifiable to mark
+        entry = {'key': key, 'media': media, 'when': time.time()}
+        with self.state_lock:
+            already = any(existing.get('key') == key for existing in self.state['watched'])
+            if not already:
+                self.state['watched'].insert(0, entry)
+                self.state['watched'] = self.state['watched'][:500]
+                self.save()
+
     def new_engine(self, *arguments):
         """Replace the engine, unless the service is closing: nothing would stop a session started after that."""
         with self.closing_lock:
@@ -765,6 +791,17 @@ class Backend:
                     handle.write(plugin_url('/movie/{}/play'.format(identifier)) + '\n')
             self.save()
             self.kodi.notify('Added to Elementum library')
+            return view('', [])
+        watched = re.fullmatch(r'/watched/(movie|tv|show)/add/(\d+)(?:/season/(\d+))?(?:/episode/(\d+))?', path)
+        if watched:
+            kind, identifier, season, episode = watched.groups()
+            media = {'tmdb': int(identifier), 'type': 'movie'} if kind == 'movie' \
+                else {'show': int(identifier),
+                      'season': int(season) if season else None,
+                      'episode': int(episode) if episode else None,
+                      'type': 'episode' if season and episode else 'tvshow'}
+            self.mark_watched(media)
+            self.kodi.notify('Marked as watched')
             return view('', [])
         if path.startswith('/settings/'):
             addon_id = path.split('/')[-1]
