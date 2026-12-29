@@ -22,7 +22,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Increment addon versions by 0.0.1
+      - name: Increment addon minor versions by 0.1.0
         run: |
           python - <<'PY'
           import pathlib
@@ -40,7 +40,11 @@ jobs:
               if not match:
                   raise SystemExit(f"Could not find a three-part addon version in {path}")
               major, minor, patch = map(int, match.group(2, 3, 4))
-              updated = f"{major}.{minor}.{patch + 1}"
+              minor += 1
+              if minor >= 10:
+                  major += 1
+                  minor = 0
+              updated = f"{major}.{minor}.0"
               source = source[:match.start()] + match.group(1) + updated + match.group(5) + source[match.end():]
               path.write_text(source, encoding="utf-8")
               print(f"{path}: {major}.{minor}.{patch} -> {updated}")
