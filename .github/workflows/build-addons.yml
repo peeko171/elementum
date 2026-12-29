@@ -65,6 +65,7 @@ jobs:
               "plugin.video.elementum/resources/lib/elementum_py/peers.py",
               "plugin.video.elementum/resources/lib/elementum_py/engine.py",
               "plugin.video.elementum/resources/lib/elementum_py/core.py",
+              "plugin.video.elementum/resources/lib/elementum_py/bep52.py",
               "script.elementum.burst/burst/burst.py",
           ):
               if pathlib.Path(path).exists():
