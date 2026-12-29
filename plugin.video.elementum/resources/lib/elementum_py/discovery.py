@@ -451,6 +451,16 @@ def handshake(channel, info_hash, deadline, extended=True, fast=False):
     return response[20:28]
 
 
+def _piece_layer_request_length(index, remaining):
+    """Choose an aligned power-of-two hash range without requesting past the layer."""
+    if type(index) is not int or index < 0 or type(remaining) is not int or remaining < 1:
+        raise TorrentError('Invalid v2 piece-layer range')
+    length = min(512, 1 << (remaining.bit_length() - 1))
+    while length > 1 and index % length:
+        length //= 2
+    return length
+
+
 def _v2_piece_layers(channel, info, deadline):
     """Fetch missing BEP 52 piece layers and authenticate them against file roots.
 
@@ -500,11 +510,7 @@ def _v2_piece_layers(channel, info, deadline):
         index = 0
         while index < count:
             remaining = count - index
-            length = min(512, 1 << (remaining.bit_length() - 1))
-            while length > 1 and index % length:
-                length //= 2
-            if length < 2:
-                length = 2
+            length = _piece_layer_request_length(index, remaining)
             request = (b'\x15' + root + struct.pack('!IIII', base_layer, index, length, 0))
             send_message(channel, request)
             while True:
