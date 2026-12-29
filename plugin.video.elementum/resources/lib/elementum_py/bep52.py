@@ -6,6 +6,7 @@ and Merkle piece hashes for the existing streaming engine.
 """
 
 import hashlib
+from urllib.parse import urlsplit
 
 from .core import TorrentError, bdecode, bencode, _component
 
@@ -193,7 +194,6 @@ class V2Metainfo:
                     url = candidate.decode("utf-8")
                 except UnicodeDecodeError:
                     continue
-                from urllib.parse import urlsplit
                 if urlsplit(url).scheme in ("http", "https", "udp") and url not in self.trackers:
                     self.trackers.append(url)
 
