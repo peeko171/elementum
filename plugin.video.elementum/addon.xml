@@ -1,5 +1,5 @@
 <?xml version='1.0' encoding='UTF-8'?>
-<addon id="plugin.video.elementum" name="Peeko171's Elementum iOS" version="1.1.0" provider-name="elgatito">
+<addon id="plugin.video.elementum" name="Peeko171's Elementum iOS" version="1.2.0" provider-name="elgatito">
     <requires>
         <import addon="xbmc.addon" version="16.0.0" />
         <import addon="repository.elementumorg" optional="true" />
