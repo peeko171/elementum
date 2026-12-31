@@ -39,6 +39,9 @@ SECOND_CHANCE = 10          # A quiet peer with nothing outstanding is tried aga
 CHOKED_EVICTION = 60
 SNUB_EVICTION = 30
 USELESS_EVICTION = 15
+PEX_INTERVAL = 60           # Share what the swarm already knows this often.
+PEX_MAX_PEERS = 50
+ENCRYPTION_FALLBACK = True  # Retry an encrypted peer wire when plaintext is refused.
 
 _REQUEST = struct.Struct('!IBIII')
 _PIECE = struct.Struct('!II')
@@ -52,6 +55,37 @@ class MissingPiece(TorrentError):
 
 def _frame(payload):
     return _LENGTH.pack(len(payload)) + payload
+
+
+def open_channel(address, timeout=CONNECT_TIMEOUT):
+    """TCP first, then uTP: a peer that ignores a TCP SYN often speaks uTP.
+
+    Both transports expose the same small socket surface, so nothing above
+    this function knows which one a peer arrived on.
+    """
+    try:
+        return socket.create_connection(address, timeout=timeout), 'TCP'
+    except OSError as error:
+        tcp_error = error
+    try:
+        from . import utp
+        return utp.connect(address, timeout=timeout), 'uTP'
+    except Exception:
+        raise OSError('Peer is unreachable: %s' % (tcp_error or 'TCP and uTP failed'))
+
+
+def encrypt_channel(channel, wire_hash, timeout=HANDSHAKE_TIMEOUT):
+    """Wrap a connected peer wire in MSE/PE; raises TorrentError if refused."""
+    try:
+        from . import mse
+        return mse.negotiate(channel, wire_hash, initiator=True, timeout=timeout)
+    except Exception as error:
+        try:
+            channel.close()
+        except OSError:
+            pass
+        raise TorrentError('Peer refused the encrypted peer wire')
+
 
 
 class PeerSession:
@@ -81,6 +115,10 @@ class PeerSession:
         self.request_limit = DEFAULT_REQUEST_LIMIT
         self.new_peers = []
         self.pex_flags = Counter()
+        self.transport = 'TCP'
+        self.encrypted = False
+        self.last_pex = 0.0
+        self.pex_sent = 0
         # Scheduler state below is guarded by owner.lock.
         self.outstanding = {}       # (index, begin) -> [length, sent, expected arrival]
         self.queued_bytes = 0
@@ -102,16 +140,37 @@ class PeerSession:
         self.wasted_bytes = 0
         self.elapsed = 0.001
         now = clock()
-        self.connected = self.choked_since = self.last_sent = now
+        self.connected = self.choked_since = self.last_sent = self.last_pex = now
         self.last_block = self.busy_since = self.useless_since = 0.0
         try:
-            self.channel = socket.create_connection(address, timeout=CONNECT_TIMEOUT)
-            try:
-                # Requests are 17 bytes; Nagle would hold them for a delayed ACK.
-                self.channel.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            except OSError:
-                pass
-            reserved = handshake(self.channel, self.wire_hash, time.monotonic() + HANDSHAKE_TIMEOUT, fast=True)
+            # A peer that refuses a plaintext wire is asked again, encrypted.
+            attempts = (False, True) if ENCRYPTION_FALLBACK else (False,)
+            failure = None
+            for encrypted in attempts:
+                channel, self.transport = open_channel(address)
+                self.channel = channel
+                try:
+                    try:
+                        # Requests are 17 bytes; Nagle would hold them for a delayed ACK.
+                        channel.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    except OSError:
+                        pass
+                    if encrypted:
+                        self.channel = encrypt_channel(channel, self.wire_hash)
+                        self.encrypted = True
+                    reserved = handshake(self.channel, self.wire_hash,
+                                         time.monotonic() + HANDSHAKE_TIMEOUT, fast=True)
+                    failure = None
+                    break
+                except TorrentError as error:
+                    failure = error
+                    try:
+                        self.channel.close()
+                    except OSError:
+                        pass
+                    self.channel = None
+            if failure is not None:
+                raise failure
             self.fast = bool(reserved[7] & 0x04)
             hello = bytearray()
             if self.fast:
@@ -336,6 +395,37 @@ class PeerSession:
     def join(self, timeout=1):
         if self.reader and self.reader is not threading.current_thread():
             self.reader.join(timeout=max(0, timeout))
+
+
+def pex_payload(peers, exclude=None):
+    """BEP 11 peer list: IPv4 addresses, their flags and IPv6 addresses.
+
+    Sharing the swarm we already see shortens the cold start for everyone in
+    it. Only public addresses are sent, and never the peer's own address.
+    """
+    added = bytearray()
+    flags = bytearray()
+    added6 = bytearray()
+    seen = set()
+    for peer in peers:
+        if peer is exclude or peer.closed or peer.address == getattr(exclude, 'address', None):
+            continue
+        if peer.address in seen or len(seen) >= PEX_MAX_PEERS:
+            continue
+        host, port = peer.address[0], peer.address[1]
+        try:
+            if ':' in host:
+                added6 += socket.inet_pton(socket.AF_INET6, host) + struct.pack('!H', port)
+            else:
+                added += socket.inet_pton(socket.AF_INET, host) + struct.pack('!H', port)
+                flags.append(0x02 if peer.encrypted else 0x01)
+        except (OSError, ValueError, struct.error):
+            continue
+        seen.add(peer.address)
+    if not added and not added6:
+        return None
+    return bencode({b'added': bytes(added), b'added.f': bytes(flags),
+                    b'added6': bytes(added6), b'dropped': b'', b'dropped6': b''})
 
 
 class PieceJob:
@@ -798,6 +888,16 @@ class Swarm:
                     peer.useless_since = 0.0
                 if now - peer.last_sent > KEEPALIVE:
                     outbox.setdefault(peer, bytearray()).extend(b'\x00\x00\x00\x00')
+                if (now - peer.last_pex > PEX_INTERVAL and not self.meta.private
+                        and not peer.closed and len(self.peers) > 1):
+                    remote = peer.extension_ids.get(b'ut_pex')
+                    if isinstance(remote, int) and 1 <= remote <= 255:
+                        body = pex_payload(self.peers, exclude=peer)
+                        if body is not None:
+                            peer.last_pex = now
+                            peer.pex_sent += 1
+                            self.counters['pex_sent'] += 1
+                            outbox.setdefault(peer, bytearray()).extend(_frame(bytes((20, remote)) + body))
             self._assign(self.peers, now, outbox)
         self._flush(outbox)
         for peer in expired:

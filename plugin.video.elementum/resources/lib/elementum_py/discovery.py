@@ -359,8 +359,43 @@ def dht_peers(info_hash, timeout=12, bootstrap=BOOTSTRAP, allow_local=False, can
     seen = set()
     pending = {}
     result = []
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as channel:
-        channel.setblocking(False)
+    # BEP 32: ask for IPv4 and IPv6 answer nodes at once. A network without a
+    # global IPv6 route simply has no IPv6 socket, and the lookup stays IPv4.
+    sockets = []
+    for family in (socket.AF_INET, socket.AF_INET6):
+        try:
+            candidate = socket.socket(family, socket.SOCK_DGRAM)
+            candidate.setblocking(False)
+        except OSError:
+            continue
+        sockets.append(candidate)
+    if not sockets:
+        raise TorrentError('No UDP socket available for DHT')
+
+    def sender_for(address):
+        for candidate in sockets:
+            if candidate.family == (socket.AF_INET6 if ':' in address[0] else socket.AF_INET):
+                return candidate
+        return None
+
+    def expand_nodes(payload, ipv6, bucket):
+        width = 38 if ipv6 else 26
+        if not isinstance(payload, bytes) or not payload or len(payload) % width or len(payload) > width * 200:
+            return
+        for offset in range(0, len(payload), width):
+            candidate_id = payload[offset:offset + 20]
+            raw = payload[offset + 20:offset + width - 2]
+            host = socket.inet_ntop(socket.AF_INET6 if ipv6 else socket.AF_INET, raw)
+            port = struct.unpack_from('!H', payload, offset + width - 2)[0]
+            try:
+                address = validate_address(host, port, allow_local)
+            except TorrentError:
+                continue
+            if address not in seen and len(bucket) < 512:
+                distance = int.from_bytes(candidate_id, 'big') ^ target
+                bucket.append((distance, address))
+
+    try:
         while time.monotonic() < deadline and len(seen) < 128:
             if cancel is not None and cancel.is_set():
                 raise TorrentError('Cancelled')
@@ -373,10 +408,13 @@ def dht_peers(info_hash, timeout=12, bootstrap=BOOTSTRAP, allow_local=False, can
                 _, address = queued.pop(0)
                 if address in seen:
                     continue
+                channel = sender_for(address)
+                if channel is None:
+                    continue
                 seen.add(address)
                 transaction = os.urandom(4)
                 payload = bencode({b't': transaction, b'y': b'q', b'q': b'get_peers',
-                                   b'a': {b'id': node_id, b'info_hash': info_hash, b'want': [b'n4']}})
+                                   b'a': {b'id': node_id, b'info_hash': info_hash, b'want': [b'n4', b'n6']}})
                 try:
                     channel.sendto(payload, address)
                     pending[transaction] = (address, now)
@@ -384,10 +422,18 @@ def dht_peers(info_hash, timeout=12, bootstrap=BOOTSTRAP, allow_local=False, can
                     continue
             if not pending:
                 break
-            readable, _, _ = select.select([channel], [], [], min(0.2, max(0, deadline - time.monotonic())))
+            readable, _, _ = select.select(sockets, [], [], min(0.2, max(0, deadline - time.monotonic())))
             if not readable:
                 continue
-            packet, sender = channel.recvfrom(65536)
+            packet, sender = None, None
+            for ready in readable:
+                try:
+                    packet, sender = ready.recvfrom(65536)
+                except OSError:
+                    continue
+                break
+            if packet is None:
+                continue
             try:
                 reply = bdecode(packet, strict=False)
                 transaction = reply.get(b't')
@@ -401,28 +447,26 @@ def dht_peers(info_hash, timeout=12, bootstrap=BOOTSTRAP, allow_local=False, can
                     remember_dht_node(sender, response.get(b'id'))
                 fresh = []
                 for value in response.get(b'values', [])[:200]:
-                    fresh.extend(compact_peers(value, allow_local=allow_local))
+                    try:
+                        fresh.extend(compact_peers(value, allow_local=allow_local))
+                    except TorrentError:
+                        # BEP 32: an IPv6 answer carries 18-byte entries instead.
+                        fresh.extend(compact_peers(value, ipv6=True, allow_local=allow_local))
                 result.extend(fresh)
                 if found is not None and fresh:
                     found(fresh)
-                nodes = response.get(b'nodes', b'')
-                if not isinstance(nodes, bytes) or len(nodes) % 26 or len(nodes) > 26 * 200:
-                    continue
-                for offset in range(0, len(nodes), 26):
-                    candidate_id = nodes[offset:offset + 20]
-                    host = socket.inet_ntoa(nodes[offset + 20:offset + 24])
-                    port = struct.unpack_from('!H', nodes, offset + 24)[0]
-                    try:
-                        address = validate_address(host, port, allow_local)
-                    except TorrentError:
-                        continue
-                    if address not in seen and len(queued) < 512:
-                        distance = int.from_bytes(candidate_id, 'big') ^ int.from_bytes(info_hash, 'big')
-                        queued.append((distance, address))
+                expand_nodes(response.get(b'nodes'), False, queued)
+                expand_nodes(response.get(b'nodes6'), True, queued)
             except (TorrentError, ValueError, TypeError, AttributeError):
                 continue
             if len(set(result)) >= 80:
                 break
+    finally:
+        for channel in sockets:
+            try:
+                channel.close()
+            except OSError:
+                pass
     return list(dict.fromkeys(result))[:200]
 
 

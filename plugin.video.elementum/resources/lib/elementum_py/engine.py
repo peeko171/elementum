@@ -13,6 +13,8 @@ from .core import Metainfo, PieceStore, TorrentError, run_all
 from .discovery import (PUBLIC_TRACKERS, dht_peers, load_dht_nodes, parse_magnet, resolve_magnet,
                         save_dht_nodes, tracker_peers, with_public_trackers)
 from .peers import PeerPool
+from . import lsd
+from .dhtnode import DHTNode
 from .container import duration_seconds, index_offset, starts_index
 from .playback_policy import classify_failure, prebuffer_done, prebuffer_target
 from .streaming import StreamServer
@@ -68,6 +70,39 @@ class TorrentEngine:
         os.makedirs(self.cache_root, exist_ok=True)
         self.dht_nodes_path = os.path.join(profile, 'python-dht-nodes.json')
         load_dht_nodes(self.dht_nodes_path)
+        self.node = None          # Inbound DHT responder, started on first use.
+
+    def local_pieces(self, meta, folder, file_index, budget_left):
+        """Is every piece of the selected file already verified on this device?
+
+        A re-watch then needs no peer at all: the disk copy plays while the
+        swarm is asleep, offline, or gone.
+        """
+        item = meta.files[file_index]
+        first = item['offset'] // meta.piece_length
+        last = (item['offset'] + item['length'] - 1) // meta.piece_length
+        directory = os.path.join(folder, 'pieces')
+        for index in range(first, last + 1):
+            if budget_left() < 2:
+                return False   # Checking must never eat the buffering budget.
+            try:
+                with open(os.path.join(directory, str(index) + '.piece'), 'rb') as handle:
+                    meta.verify(index, handle.read(meta.piece_size(index) + 1))
+            except (OSError, TorrentError):
+                return False
+        return True
+
+    def start_node(self, allow_local=False):
+        """Answer DHT queries on a UDP port, so lookups from this device are served."""
+        if self.node is not None:
+            return self.node
+        try:
+            node = DHTNode(port=0, allow_local=allow_local)
+            node.start()
+            self.node = node
+        except OSError:
+            self.node = None
+        return self.node
 
     def number(self, key, default, low, high):
         try:
@@ -85,6 +120,8 @@ class TorrentEngine:
         with self.lock:
             self.stop()
             cancel = self.begin()
+            if self.get_setting('dht_enabled') != 'false':
+                self.start_node()   # Serving queries makes our own lookups faster.
             pool = None
             stream = None
             store = None
@@ -176,7 +213,15 @@ class TorrentEngine:
                 file_index = int(file_index)
                 self.last_preparation.update(stage='peers', info_hash=meta.info_hash.hex(), file_index=file_index,
                                              piece_length=meta.piece_length, candidate_peers=len(peers))
-                self.progress('Connecting to torrent peers')
+                folder = os.path.join(self.cache_root, meta.info_hash.hex())
+                os.makedirs(folder, exist_ok=True)
+                offline = self.local_pieces(meta, folder, file_index, budget_left)
+                if offline:
+                    self.progress('Playing the verified local copy')
+                    self.last_preparation['local_copy'] = True
+                    peers = []
+                else:
+                    self.progress('Connecting to torrent peers')
                 if peers:
                     priority = getattr(meta, 'metadata_peers', ())
                     self.last_preparation['responsive_peers_prioritized'] = len(priority)
@@ -195,7 +240,7 @@ class TorrentEngine:
                         with self.session_lock:
                             self.preparing_pool = None
                         pool = None
-                if pool is None and (not meta.webseeds or peer_only):
+                if pool is None and not offline and (not meta.webseeds or peer_only):
                     raise TorrentError('No usable torrent peers found')
                 if pool:
                     def rediscover():
@@ -216,15 +261,24 @@ class TorrentEngine:
                                 found.extend(discovered)
                                 for address in discovered:
                                     peer_hashes.setdefault(address, identity)
+                            if not meta.private:
+                                # Peers on the same network announce themselves over
+                                # multicast; a single datagram finds them in milliseconds.
+                                try:
+                                    local = lsd.discover(identity, port=self.number(
+                                        'listen_port', 6881, 1024, 65535), timeout=1.5, cancel=cancel)
+                                except Exception:
+                                    local = []
+                                found.extend(local)
+                                for address in local:
+                                    peer_hashes.setdefault(address, identity)
                         meta.peer_wire_hashes = peer_hashes
                         pool.peer_wire_hashes.update(peer_hashes)
                         return list(dict.fromkeys(found))
                     pool.refresh(rediscover)
-                folder = os.path.join(self.cache_root, meta.info_hash.hex())
-                os.makedirs(folder, exist_ok=True)
                 with open(os.path.join(folder, 'metadata.torrent'), 'wb') as handle:
                     handle.write(meta.raw)
-                use_disk = force_disk or self.get_setting('download_storage') != '1'
+                use_disk = offline or force_disk or self.get_setting('download_storage') != '1'
                 cache_mib = self.number('stream_cache_mb', 32, 16, 64)
                 # The swarm serves a blocked reader before any read-ahead, so read-ahead
                 # may use every unchoked peer; nothing has to be held in reserve.
@@ -436,11 +490,13 @@ class TorrentEngine:
         """
         hurried = patience is not None
         deadline = time.monotonic() + (patience if hurried else STOP_PATIENCE)
+        node = None
         # Cancellation precedes everything else to interrupt a pending prepare.
         with self.session_lock:
             if final:
                 self.closed = True
                 self.closing.set()
+                node, self.node = self.node, None
             if self.preparing is not None:
                 self.preparing.set()
             session = self.active
@@ -449,6 +505,8 @@ class TorrentEngine:
             self.preparing_pool = None
         pools = [pool for pool in (pending_pool, session['pool'] if session else None) if pool]
         steps = [pool.shut for pool in pools]
+        if node is not None:
+            steps.append(node.stop)
         if session:
             steps.insert(0, session['cancel'].set)
             steps.append(lambda: session['store'].close(wait=False))
