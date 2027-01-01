@@ -36,7 +36,7 @@ jobs:
 
           for path in files:
               source = path.read_text(encoding="utf-8")
-              match = re.search(r'(<addon\\b[^>]*\\bversion=")(\\d+)\\.(\\d+)\\.(\\d+)(")', source)
+              match = re.search(r'(<addon\b[^>]*\bversion=")(\d+)\.(\d+)\.(\d+)(")', source)
               if not match:
                   raise SystemExit(f"Could not find a three-part addon version in {path}")
               major, minor, patch = map(int, match.group(2, 3, 4))
@@ -133,7 +133,7 @@ jobs:
           catalog_path = repository_output / "addons.xml"
           catalog_path.write_bytes(xml_bytes)
           (repository_output / "addons.xml.md5").write_text(
-              hashlib.md5(xml_bytes).hexdigest() + "\\n", encoding="ascii"
+              hashlib.md5(xml_bytes).hexdigest() + "\n", encoding="ascii"
           )
 
           repo_source = root / "repository.peeko171"
@@ -185,7 +185,7 @@ jobs:
               )
           lines += ["</ul>", "</body>", "</html>"]
 
-          pathlib.Path("index.html").write_text("\\n".join(lines) + "\\n", encoding="utf-8")
+          pathlib.Path("index.html").write_text("\n".join(lines) + "\n", encoding="utf-8")
           print(f"Wrote index.html with {len(zips)} zip(s)")
           PY
 
