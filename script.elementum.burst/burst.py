@@ -7,6 +7,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'resources', 'site-pa
 from burst.burst import search, cookie_sync_setup, cookie_sync_select, select_languages
 from elementum.provider import register, log
 from burst.client import Client
+from burst.migrations import apply as apply_migrations
 
 def search_movie(payload):
     return search(payload, 'movie')
@@ -41,4 +42,5 @@ elif action and 'cookie_sync_select' in action:
 elif action and 'select_languages' in action:
     select_languages()
 else:
+    apply_migrations()
     register(search, search_movie, search_episode, search_season)
