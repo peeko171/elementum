@@ -15,7 +15,7 @@ def schema_fingerprint(settings_path):
     for setting in root.iter('setting'):
         # ElementTree's serialization includes child options and all attributes.
         digest.update(ET.tostring(setting, encoding='utf-8'))
-        digest.update(b'\\n')
+        digest.update(b'\n')
     return digest.hexdigest()
 
 
@@ -45,11 +45,12 @@ def apply_settings_schema(addon, settings_path, profile_path):
         if not setting_id:
             continue
         default = setting.get('default', '')
-        if not addon.setSetting(setting_id, default):
+        result = addon.setSetting(setting_id, default)
+        if result is False:
             raise RuntimeError('Kodi could not reset setting: ' + setting_id)
 
     temporary = marker + '.tmp'
     with open(temporary, 'w', encoding='ascii') as handle:
-        handle.write(fingerprint + '\\n')
+        handle.write(fingerprint + '\n')
     os.replace(temporary, marker)
     return True
