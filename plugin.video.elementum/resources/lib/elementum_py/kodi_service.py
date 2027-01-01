@@ -33,13 +33,32 @@ class Kodi:
         response = json.loads(xbmc.executeJSONRPC(json.dumps({'jsonrpc': '2.0', 'id': 1,
                                                              'method': method, 'params': params})))
         if 'error' in response:
-            raise RuntimeError('Kodi request failed: ' + method)
+            detail = response['error'].get('message') or 'unknown Kodi error'
+            raise RuntimeError('Kodi request failed: {}: {}'.format(method, detail))
         return response.get('result')
 
     def addons(self):
-        result = self.rpc('Addons.GetAddons', {'type': 'xbmc.python.script', 'enabled': True,
-                                              'properties': ['name', 'enabled']})
-        return result.get('addons', [])
+        """Search add-ons Kodi would run for a provider callback."""
+        try:
+            result = self.rpc('Addons.GetAddons', {'type': 'xbmc.python.script', 'enabled': True,
+                                                  'properties': ['name', 'enabled']}) or {}
+        except (RuntimeError, ValueError, TypeError) as error:
+            xbmc.log('Elementum Python: GetAddons failed: {}'.format(error), xbmc.LOGERROR)
+            result = {}
+        addons = [addon for addon in result.get('addons', [])
+                  if str(addon.get('addonid', '')).startswith('script.elementum.')]
+        if not addons:
+            # Some Kodi builds (Android in particular) answer an empty list when the
+            # type filter is applied, so the whole list is read and filtered here.
+            try:
+                fallback = self.rpc('Addons.GetAddons', {'enabled': True, 'properties': ['name', 'enabled']}) or {}
+                addons = [addon for addon in fallback.get('addons', [])
+                          if str(addon.get('addonid', '')).startswith('script.elementum.')]
+            except (RuntimeError, ValueError, TypeError) as error:
+                xbmc.log('Elementum Python: unfiltered GetAddons failed: {}'.format(error), xbmc.LOGERROR)
+        xbmc.log('Elementum Python: enabled search add-ons: {}'.format(
+            ', '.join(str(addon.get('addonid')) for addon in addons) or 'none'), xbmc.LOGINFO)
+        return addons
 
     def execute_addon(self, addon_id, params):
         self.rpc('Addons.ExecuteAddon', {'addonid': addon_id, 'params': params, 'wait': False})
@@ -132,11 +151,20 @@ class Kodi:
         minutes, seconds = divmod(int(seconds), 60)
         return xbmcgui.Dialog().yesno('Elementum', 'Resume from {}:{:02d}?'.format(minutes, seconds))
 
-    def log_error(self, kind, message):
+    @staticmethod
+    def _clean(message):
         # Do not write search credentials, passkeys or callback tokens to Kodi logs.
-        clean = re.sub(r'(?i)(api_key|token|password|passkey|authorization)=([^&\s]+)', r'\1=[redacted]', message)
-        clean = re.sub(r'(?i)(https?://\S+|magnet:\?\S+)', '[source]', clean)
+        clean = re.sub(r'(?i)(api_key|token|password|passkey|authorization)=([^&\s]+)', r'\1=[redacted]', str(message))
+        return re.sub(r'(?i)(https?://\S+|magnet:\?\S+)', '[source]', clean)
+
+    def log_error(self, kind, message):
+        clean = self._clean(message)
         xbmc.log('Elementum Python: {}: {}'.format(kind, clean[:500]), xbmc.LOGERROR)
+        return clean
+
+    def log_info(self, kind, message):
+        clean = self._clean(message)
+        xbmc.log('Elementum Python: {}: {}'.format(kind, clean[:500]), xbmc.LOGINFO)
         return clean
 
     def error(self, kind, message):

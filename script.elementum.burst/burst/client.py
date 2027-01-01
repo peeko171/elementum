@@ -6,6 +6,7 @@ Burst web client
 
 import re
 import os
+import time
 import urllib3
 import traceback
 import threading
@@ -142,7 +143,53 @@ def MyResolver(host):
     else:
         return host
 
-def ResolvePublic(host):
+# Resolvers over HTTPS: ISPs that hijack port 53 to block a provider host cannot fake those answers
+DOH_SERVERS = ('https://cloudflare-dns.com/dns-query', 'https://dns.google/resolve')
+DOH_TIMEOUT = 3
+DOH_RETRY_AFTER = 600
+# None until a DoH answer succeeds, then the time resolvers are tried again after they all failed
+doh_available = None
+doh_retry_time = 0.0
+doh_lock = threading.Lock()
+doh_local = threading.local()
+
+
+def ResolveDoh(host):
+    """Resolve a host over HTTPS, returning its IPv4 address or ``None``."""
+    global doh_available, doh_retry_time
+    if getattr(doh_local, 'active', False):
+        return  # DoH requests themselves are resolved by the system resolver, never by this function
+    with doh_lock:
+        if doh_available is False and time.time() < doh_retry_time:
+            return
+    doh_local.active = True
+    try:
+        for server in DOH_SERVERS:
+            try:
+                response = requests.get(server, params={'name': host, 'type': 'A'},
+                                        headers={'accept': 'application/dns-json', 'User-Agent': USER_AGENT},
+                                        timeout=DOH_TIMEOUT)
+                if response.status_code != 200:
+                    continue
+                for answer in response.json().get('Answer') or []:
+                    address = answer.get('data', '')
+                    if answer.get('type') == 1 and is_ipv4_address(address):
+                        log.debug("DoH resolved %s to %s with %s" % (host, address, server))
+                        with doh_lock:
+                            doh_available = True
+                        return address
+            except Exception as e:
+                log.debug("DoH %s could not resolve %s: %s" % (server, host, repr(e)))
+        with doh_lock:
+            doh_available = False
+            doh_retry_time = time.time() + DOH_RETRY_AFTER
+        log.debug("DNS-over-HTTPS unavailable for %s, using plain public DNS for %ds" % (host, DOH_RETRY_AFTER))
+    finally:
+        doh_local.active = False
+    return
+
+
+def ResolvePlain(host):
     try:
         log.debug("Custom DNS resolving with public DNS for: %s" % host)
         resolver = dns.resolver.Resolver()
@@ -151,6 +198,14 @@ def ResolvePublic(host):
         return answer.rrset.items[0].address
     except:
         return
+
+
+def ResolvePublic(host):
+    # DoH first: an ISP that answers port 53 itself hands out blocked addresses for provider hosts
+    ip = ResolveDoh(host)
+    if ip:
+        return ip
+    return ResolvePlain(host)
 
 def ResolveOpennic(host):
     try:

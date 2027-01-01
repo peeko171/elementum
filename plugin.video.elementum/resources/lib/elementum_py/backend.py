@@ -136,12 +136,14 @@ class Backend:
     def search_providers(self, method, search_object, timeout=35):
         providers = self.providers()
         if not providers:
+            self.kodi.log_error('ProviderError', 'Kodi reported no enabled script.elementum.* add-on')
             raise TorrentError('Enable Elementum Burst under Program add-ons to search for sources')
         report = {'provider_count': len(providers), 'callbacks_received': 0, 'results': 0,
                   'timed_out': False, 'cancelled': False}
         self.last_search = report
         started = time.monotonic()
         registrations = []
+        failures = []
         try:
             for addon in providers[:8]:
                 token = secrets.token_hex(24)
@@ -155,8 +157,18 @@ class Backend:
                 request = {'method': method, 'callback_url': self.base_url + '/callbacks/' + token,
                            'search_object': payload, 'callback_login': '', 'callback_password': ''}
                 encoded = base64.b64encode(json.dumps(request).encode('utf-8')).decode('ascii')
-                self.kodi.execute_addon(addon['addonid'], [encoded])
+                try:
+                    self.kodi.execute_addon(addon['addonid'], [encoded])
+                except (RuntimeError, ValueError, TypeError) as error:
+                    failures.append('{}: {}'.format(addon.get('addonid'), error))
+                    with self.callback_lock:
+                        self.callbacks.pop(token, None)
+                    continue
                 registrations.append((token, entry))
+            if not registrations:
+                reason = '; '.join(failures) or 'no enabled Elementum search add-ons'
+                self.kodi.log_error('ProviderError', 'Kodi could not start a provider add-on: ' + reason)
+                raise TorrentError('Kodi could not start Elementum Burst: ' + reason)
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
                 if self.kodi.abort_requested():
@@ -192,6 +204,11 @@ class Backend:
             return combined[:200]
         finally:
             report['elapsed_seconds'] = round(time.monotonic() - started, 2)
+            log_info = getattr(self.kodi, 'log_info', None)
+            if log_info:
+                log_info('SearchReport', '{}: {} provider add-on(s), {} callback(s), {} result(s) in {}s{}'.format(
+                    method, report['provider_count'], report['callbacks_received'], report['results'],
+                    report['elapsed_seconds'], ' (timed out)' if report['timed_out'] else ''))
             with self.callback_lock:
                 for token, _ in registrations:
                     self.callbacks.pop(token, None)
@@ -890,7 +907,8 @@ class BackendServer:
                     owner.backend.kodi.progress_close()
                     self.send_json({'error': type(error).__name__, 'message': str(error)}, 503)
                 except Exception as error:
-                    getattr(owner.backend.kodi, 'log_error', owner.backend.kodi.error)(type(error).__name__, 'Backend request failed')
+                    getattr(owner.backend.kodi, 'log_error', owner.backend.kodi.error)(
+                        type(error).__name__, 'Backend request failed: ' + repr(error))
                     owner.backend.kodi.progress_close()
                     self.send_json({'error': type(error).__name__, 'message': 'Backend request failed'}, 500)
 
