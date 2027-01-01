@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<addon id="peeko171.burst" name="Peeko171's Burst" version="1.6.1" provider-name="Peeko171">
+<addon id="peeko171.burst" name="Peeko171's Burst" version="1.6.2" provider-name="Peeko171">
     <requires>
         <import addon="xbmc.python" version="3.0.0" />
         <import addon="peeko171.elementum" optional="true"/>
