@@ -31,7 +31,6 @@ jobs:
           files = (
               pathlib.Path("plugin.video.elementum/addon.xml"),
               pathlib.Path("script.elementum.burst/addon.xml"),
-              pathlib.Path("repository.peeko171/addon.xml"),
           )
 
           for path in files:
@@ -52,7 +51,7 @@ jobs:
           import pathlib
           import xml.etree.ElementTree as ET
 
-          for folder in ("plugin.video.elementum", "script.elementum.burst", "repository.peeko171"):
+          for folder in ("plugin.video.elementum", "script.elementum.burst"):
               metadata = ET.parse(pathlib.Path(folder) / "addon.xml").getroot()
               print(metadata.attrib["id"], metadata.attrib["version"])
 
@@ -136,15 +135,6 @@ jobs:
               hashlib.md5(xml_bytes).hexdigest() + "\n", encoding="ascii"
           )
 
-          repo_source = root / "repository.peeko171"
-          repo_metadata = ET.parse(repo_source / "addon.xml").getroot()
-          repo_id = repo_metadata.attrib["id"]
-          repo_version = repo_metadata.attrib["version"]
-          for stale in root.glob(f"{repo_id}-*.zip"):
-              stale.unlink()
-          repo_zip = root / f"{repo_id}-{repo_version}.zip"
-          zip_folder(repo_source, repo_zip, repo_id)
-          print(f"Built {repo_zip}")
           PY
 
       - name: Generate index.html listing root ZIPs
@@ -154,7 +144,12 @@ jobs:
           import pathlib
 
           root = pathlib.Path(".")
-          zips = sorted(p for p in root.glob("*.zip") if p.is_file())
+          zips = sorted(
+              p
+              for pattern in ("peeko171.elementum-*.zip", "peeko171.burst-*.zip")
+              for p in root.glob(pattern)
+              if p.is_file()
+          )
 
           lines = [
               "<!DOCTYPE html>",
@@ -193,8 +188,10 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add plugin.video.elementum/addon.xml script.elementum.burst/addon.xml repository.peeko171/addon.xml
-          git add -A -- ':(glob)peeko171.elementum-*.zip' ':(glob)peeko171.burst-*.zip' ':(glob)repository.peeko171-*.zip' repository/ index.html
+          git add plugin.video.elementum/addon.xml script.elementum.burst/addon.xml
+          git add -A -- ':(glob)peeko171.elementum-*.zip' ':(glob)peeko171.burst-*.zip' \
+            repository/addons.xml repository/addons.xml.md5 \
+            repository/peeko171.elementum/ repository/peeko171.burst/ index.html
           if git diff --cached --quiet; then
             echo "Generated packages and repository catalog are already up to date."
           else
