@@ -130,14 +130,13 @@ class Backend:
 
     def providers(self):
         return [addon for addon in self.kodi.addons()
-                if re.fullmatch(r'script\.elementum\.[a-zA-Z0-9_.-]+', addon.get('addonid', ''))
-                and addon.get('enabled')]
+                if addon.get('addonid') == 'peeko171.burst' and addon.get('enabled')]
 
     def search_providers(self, method, search_object, timeout=35):
         providers = self.providers()
         if not providers:
-            self.kodi.log_error('ProviderError', 'Kodi reported no enabled script.elementum.* add-on')
-            raise TorrentError('Enable Elementum Burst under Program add-ons to search for sources')
+            self.kodi.log_error('ProviderError', 'Kodi reported peeko171.burst as disabled or missing')
+            raise TorrentError('Enable Peeko171 Burst under Program add-ons to search for sources')
         report = {'provider_count': len(providers), 'callbacks_received': 0, 'results': 0,
                   'timed_out': False, 'cancelled': False}
         self.last_search = report
@@ -381,7 +380,7 @@ class Backend:
                 ('Trakt, SIMKL and Up Next', '/integrations/', False),
                 ('Downloads', '/downloads/', False), ('Web interface', '/web', True),
                 ('Optimize playback buffer', '/playback/cache', True),
-                ('LOCALIZE[30579]', '/settings/plugin.video.elementum', True))])
+                ('LOCALIZE[30579]', '/settings/peeko171.elementum', True))])
         if path == '/versions':
             return {'version': VERSION, 'user_agent': 'ElementumPython/0.3',
                     'backend': 'python', 'native_engine': False}
@@ -822,7 +821,7 @@ class Backend:
             return view('', [])
         if path.startswith('/settings/'):
             addon_id = path.split('/')[-1]
-            if not re.fullmatch(r'(plugin\.video\.elementum|script\.elementum\.[a-zA-Z0-9_.-]+)', addon_id):
+            if addon_id not in ('peeko171.elementum', 'peeko171.burst'):
                 raise TorrentError('Invalid settings target')
             self.kodi.open_settings(addon_id)
             return view('', [])

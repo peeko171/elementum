@@ -19,7 +19,7 @@ The current official add-on owns V2 device authorization and token refresh.
 Up Next (GPL-2.0): https://github.com/im85288/service.upnext
 Public integration API:
 https://github.com/im85288/service.upnext/wiki/Integration
-JSONRPC.NotifyAll with sender plugin.video.elementum.SIGNAL, message upnext_data,
+JSONRPC.NotifyAll with sender peeko171.elementum.SIGNAL, message upnext_data,
 and data containing base64 JSON in a one-element list. No AddonSignals library
 is needed. Up Next owns its dialog, user preferences, and next-episode action.
 

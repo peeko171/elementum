@@ -201,7 +201,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add plugin.video.elementum/addon.xml script.elementum.burst/addon.xml repository.peeko171/addon.xml
-          git add -A -- ':(glob)plugin.video.elementum-*.zip' ':(glob)script.elementum.burst-*.zip' ':(glob)repository.peeko171-*.zip' repository/ index.html
+          git add -A -- ':(glob)peeko171.elementum-*.zip' ':(glob)peeko171.burst-*.zip' ':(glob)repository.peeko171-*.zip' repository/ index.html
           if git diff --cached --quiet; then
             echo "Generated packages and repository catalog are already up to date."
           else

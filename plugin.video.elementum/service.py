@@ -10,7 +10,7 @@ from elementum_py.kodi_service import run
 from elementum_py.settings_migration import apply_settings_schema
 
 if __name__ == '__main__':
-    addon = xbmcaddon.Addon('plugin.video.elementum')
+    addon = xbmcaddon.Addon('peeko171.elementum')
     settings_path = os.path.join(addon.getAddonInfo('path'), 'resources', 'settings.xml')
     profile_path = xbmcvfs.translatePath(addon.getAddonInfo('profile'))
     try:

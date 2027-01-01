@@ -94,7 +94,7 @@ use_opennic_dns = use_custom_dns and get_setting("use_opennic_dns", bool)
 use_tor_dns = get_setting("use_tor_dns", bool)
 use_elementum_proxy = get_setting("use_elementum_proxy", bool)
 # Shared single instance: each xbmcaddon.Addon() makes Kodi load Elementum's settings file again
-elementum_addon = xbmcaddon.Addon(id='plugin.video.elementum')
+elementum_addon = xbmcaddon.Addon(id='peeko171.elementum')
 use_elementum_internal_proxy = use_elementum_proxy and elementum_addon.getSetting('internal_proxy_enabled') == "true"
 
 def FetchOpenNICDnsServers():

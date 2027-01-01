@@ -1,6 +1,6 @@
 # Kodi Media Center language file
 # Add-on Name: Elementum Burst
-# Add-on id: script.elementum.burst
+# Add-on id: peeko171.burst
 # Add-on provider: elgatito
 #
 msgid ""

@@ -1,6 +1,6 @@
 # Kodi Media Center language file
 # Addon Name: Elementum
-# Addon id: plugin.video.elementum
+# Addon id: peeko171.elementum
 # Addon Provider: elgatito
 #
 msgid ""
@@ -1483,8 +1483,8 @@ msgid "Use libtorrent.config to override torrent engine settings"
 msgstr "Použiť libtorrent.config na prepísanie nastavení torrentového jadra"
 
 msgctxt "#30504"
-msgid "Located at USERDATA/plugin.video.elementum/libtorrent.config file[CR]Settings apply automatically. Visit https://libtorrent.org for info."
-msgstr "Nachádza sa v súbore USERDATA/plugin.video.elementum/libtorrent.config[CR]Nastavenia sa použijú automaticky. Informácie nájdeš na https://libtorrent.org ."
+msgid "Located at USERDATA/peeko171.elementum/libtorrent.config file[CR]Settings apply automatically. Visit https://libtorrent.org for info."
+msgstr "Nachádza sa v súbore USERDATA/peeko171.elementum/libtorrent.config[CR]Nastavenia sa použijú automaticky. Informácie nájdeš na https://libtorrent.org ."
 
 msgctxt "#30505"
 msgid "Add episode number to the title"

@@ -1,4 +1,4 @@
-Building plugin.video.elementum for release:
+Building peeko171.elementum for release:
 
 ```
 #!/bin/bash
@@ -47,7 +47,7 @@ fi
 
 Current repository package versions:
 
-- `plugin.video.elementum-0.3.6.zip`
-- `script.elementum.burst-0.0.103.zip`
+- `peeko171.elementum-0.3.6.zip`
+- `peeko171.burst-0.0.103.zip`
 
 The GitHub Actions workflow at `.github/workflows/build-addons.yml` rebuilds both ZIP packages from their matching addon folders and commits the versioned archives to `main`.

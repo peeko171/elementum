@@ -15,7 +15,7 @@ import xbmc
 import xbmcaddon
 import xbmcvfs
 
-ADDON_ID = 'plugin.video.elementum'
+ADDON_ID = 'peeko171.elementum'
 UA = 'Mozilla/5.0 (Kodi; SubBridge)'
 MAX_RESPONSE = 8 * 1024 * 1024
 

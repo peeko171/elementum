@@ -28,7 +28,7 @@ CHANGES = (
 
 
 def _profile_path():
-    profile = xbmcvfs.translatePath('special://profile/addon_data/script.elementum.burst')
+    profile = xbmcvfs.translatePath('special://profile/addon_data/peeko171.burst')
     if not os.path.isdir(profile):
         profile = xbmcvfs.translatePath('special://temp')
     return os.path.join(profile, 'settings-migrations.txt')

@@ -7,8 +7,8 @@ This repository contains source for Elementum, Burst, and a Kodi repository inst
 - `repository.peeko171-1.0.0.zip` — install this ZIP in Kodi first.
 - `repository/addons.xml` — Kodi add-on catalog.
 - `repository/addons.xml.md5` — catalog checksum.
-- `repository/plugin.video.elementum/` — versioned Elementum packages.
-- `repository/script.elementum.burst/` — versioned Burst packages.
+- `repository/peeko171.elementum/` — versioned Elementum packages.
+- `repository/peeko171.burst/` — versioned Burst packages.
 
 ## Installation
 

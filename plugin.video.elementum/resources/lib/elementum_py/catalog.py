@@ -126,7 +126,7 @@ class Catalog:
 
 
 def plugin_url(path, **params):
-    return 'plugin://plugin.video.elementum' + path + ('?' + urlencode(params) if params else '')
+    return 'plugin://peeko171.elementum' + path + ('?' + urlencode(params) if params else '')
 
 
 def view(content, items):
@@ -160,7 +160,7 @@ def media_item(item, kind):
     if item.get('imdb_id'):
         result['uniqueids']['imdb'] = item['imdb_id']
     result['context_menu'] = [
-        ['LOCALIZE[30579]', 'RunPlugin(' + plugin_url('/settings/plugin.video.elementum') + ')'],
+        ['LOCALIZE[30579]', 'RunPlugin(' + plugin_url('/settings/peeko171.elementum') + ')'],
         ['Add to library', 'RunPlugin(' + plugin_url('/library/{}/add/{}'.format(kind, identifier)) + ')'],
         ['Mark as watched', 'RunPlugin(' + plugin_url('/watched/{}/add/{}'.format(kind, identifier)) + ')']]
     return result

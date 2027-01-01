@@ -108,5 +108,5 @@ def upnext_payload(catalog, query):
 
 def upnext_notification(payload):
     """The documented JSONRPC.NotifyAll contract; no AddonSignals dependency."""
-    return {'sender': 'plugin.video.elementum.SIGNAL', 'message': 'upnext_data',
+    return {'sender': 'peeko171.elementum.SIGNAL', 'message': 'upnext_data',
             'data': [base64.b64encode(json.dumps(payload).encode('utf-8')).decode('ascii')]}

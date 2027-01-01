@@ -46,14 +46,14 @@ class Kodi:
             xbmc.log('Elementum Python: GetAddons failed: {}'.format(error), xbmc.LOGERROR)
             result = {}
         addons = [addon for addon in result.get('addons', [])
-                  if str(addon.get('addonid', '')).startswith('script.elementum.')]
+                  if addon.get('addonid') == 'peeko171.burst']
         if not addons:
             # Some Kodi builds (Android in particular) answer an empty list when the
             # type filter is applied, so the whole list is read and filtered here.
             try:
                 fallback = self.rpc('Addons.GetAddons', {'enabled': True, 'properties': ['name', 'enabled']}) or {}
                 addons = [addon for addon in fallback.get('addons', [])
-                          if str(addon.get('addonid', '')).startswith('script.elementum.')]
+                          if addon.get('addonid') == 'peeko171.burst']
             except (RuntimeError, ValueError, TypeError) as error:
                 xbmc.log('Elementum Python: unfiltered GetAddons failed: {}'.format(error), xbmc.LOGERROR)
         xbmc.log('Elementum Python: enabled search add-ons: {}'.format(
@@ -139,7 +139,7 @@ class Kodi:
                 handle.seek(0, 2)
                 handle.seek(max(0, handle.tell() - 65536))
                 recent = handle.read(65536).decode('utf-8', errors='replace')
-            domains = re.findall(r'\[script\.elementum\.burst\] Cloudflare challenge for ([a-zA-Z0-9.-]+):', recent)
+            domains = re.findall(r'\[peeko171\.burst\] Cloudflare challenge for ([a-zA-Z0-9.-]+):', recent)
             return {'blocked_domains': list(dict.fromkeys(domains))[-12:]}
         except OSError:
             return {}
@@ -243,7 +243,7 @@ def bind_patiently(factory, wait, patience, tell=None):
 
 
 def run():
-    addon = xbmcaddon.Addon('plugin.video.elementum')
+    addon = xbmcaddon.Addon('peeko171.elementum')
     monitor = xbmc.Monitor()
     kodi = Kodi(addon, monitor)
     profile = xbmcvfs.translatePath(addon.getAddonInfo('profile'))

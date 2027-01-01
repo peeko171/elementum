@@ -34,7 +34,7 @@ Default fixes and overrides are located in `burst/providers/definitions.py`, and
 although you can edit that file directly, keep in mind that you will lose your
 changes on the next update. You can override existing definitions by adding
 another file named `overrides.py` in your profile folder, ie. in
-`~/.kodi/userdata/addon_data/script.elementum.burst/overrides.py`. Put all your
+`~/.kodi/userdata/addon_data/peeko171.burst/overrides.py`. Put all your
 overrides in the `overrides` variable within that file, as such:
 ```
 overrides = {
@@ -48,7 +48,7 @@ Adding a custom provider is similar, although you'll be using a JSON file, per
 provider or with all your custom providers, unless you add them all in your
 custom `overrides.py`, which also works. Simply create a file with the `.json`
 extension under the `providers` folder in your profile, ie. in
-`~/.kodi/userdata/addon_data/script.elementum.burst/providers/nice_provider.json`
+`~/.kodi/userdata/addon_data/peeko171.burst/providers/nice_provider.json`
 and make sure it follows the format below (hopefully with `"subpage": false`):
 ```
 {
