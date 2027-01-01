@@ -162,6 +162,7 @@ jobs:
           import hashlib
           import html
           import pathlib
+          import re
 
           root = pathlib.Path(".")
           zips = sorted(
@@ -182,12 +183,23 @@ jobs:
           )
           print(f"Wrote SHA256SUMS.txt with {len(sums_lines)} entry(ies)")
 
+          def cache_key(name):
+              match = re.search(r"-(\d+(?:\.\d+)*)\.zip$", name)
+              return match.group(1) if match else "0"
+
+          sums_key = hashlib.sha256(
+              "".join(sums_lines).encode("utf-8")
+          ).hexdigest()[:8]
+
           lines = [
               "<!DOCTYPE html>",
               '<html lang="en">',
               "<head>",
               '  <meta charset="utf-8">',
               '  <meta name="viewport" content="width=device-width, initial-scale=1">',
+              '  <meta http-equiv="Cache-Control" content="no-store, must-revalidate">',
+              '  <meta http-equiv="Pragma" content="no-cache">',
+              '  <meta http-equiv="Expires" content="0">',
               '  <title>Elementum iOS — ZIP files</title>',
               "  <style>",
               "    body { font-family: system-ui, -apple-system, sans-serif; max-width: 700px; margin: 2rem auto; padding: 0 1rem; color: #222; }",
@@ -202,13 +214,14 @@ jobs:
               "</head>",
               "<body>",
               "<h1>ZIP files</h1>",
-              '<p class="meta mono">Checksums: <a href="SHA256SUMS.txt">SHA256SUMS.txt</a></p>',
+              f'<p class="meta mono">Checksums: <a href="SHA256SUMS.txt?v={sums_key}">SHA256SUMS.txt</a></p>',
               "<ul>",
           ]
           for z in zips:
               size_mb = z.stat().st_size / 1024 / 1024
               lines.append(
-                  f'  <li><a href="{html.escape(z.name)}">{html.escape(z.name)}</a>'
+                  f'  <li><a href="{html.escape(z.name)}?v={cache_key(z.name)}">'
+                  f'{html.escape(z.name)}</a>'
                   f' <span class="meta">({size_mb:.2f} MB)</span>'
                   f'<span class="mono">sha256 {digests[z.name]}</span></li>'
               )
