@@ -1,5 +1,5 @@
 <?xml version='1.0' encoding='UTF-8'?>
-<addon id="peeko171.elementum" name="Peeko171's Elementum" version="1.5.1" provider-name="Peeko171">
+<addon id="peeko171.elementum" name="Peeko171's Elementum" version="1.6.0" provider-name="Peeko171">
     <requires>
         <import addon="xbmc.addon" version="16.0.0" />
         <import addon="repository.elementumorg" optional="true" />
