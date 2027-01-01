@@ -2,6 +2,15 @@ name: Build Elementum and Kodi repository
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    # Skip pushes that only touch build output: the bot's commit already carries
+    # "[skip ci]", and this keeps manual rebuilds from re-triggering themselves.
+    paths-ignore:
+      - "**.zip"
+      - "index.html"
+      - "SHA256SUMS.txt"
+      - "repository/**"
 
 permissions:
   contents: write
