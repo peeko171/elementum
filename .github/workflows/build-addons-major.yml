@@ -1,0 +1,203 @@
+name: Build Elementum and Kodi repository (major)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Share the same concurrency group as the regular build so both workflows
+# cannot push to main at the same time.
+concurrency:
+  group: addon-repository-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the triggering commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Increment addon major versions by 1.0.0
+        run: |
+          python - <<'PY'
+          import pathlib
+          import re
+
+          files = (
+              pathlib.Path("plugin.video.elementum/addon.xml"),
+              pathlib.Path("script.elementum.burst/addon.xml"),
+              pathlib.Path("repository.peeko171/addon.xml"),
+          )
+
+          for path in files:
+              source = path.read_text(encoding="utf-8")
+              match = re.search(r'(<addon\b[^>]*\bversion=")(\d+)\.(\d+)\.(\d+)(")', source)
+              if not match:
+                  raise SystemExit(f"Could not find a three-part addon version in {path}")
+              major, minor, patch = map(int, match.group(2, 3, 4))
+              updated = f"{major + 1}.0.0"
+              source = source[:match.start()] + match.group(1) + updated + match.group(5) + source[match.end():]
+              path.write_text(source, encoding="utf-8")
+              print(f"{path}: {major}.{minor}.{patch} -> {updated}")
+          PY
+
+      - name: Validate addon metadata and Python syntax
+        run: |
+          python - <<'PY'
+          import pathlib
+          import xml.etree.ElementTree as ET
+
+          for folder in ("plugin.video.elementum", "script.elementum.burst", "repository.peeko171"):
+              metadata = ET.parse(pathlib.Path(folder) / "addon.xml").getroot()
+              print(metadata.attrib["id"], metadata.attrib["version"])
+
+          for path in (
+              "plugin.video.elementum/resources/lib/elementum_py/discovery.py",
+              "plugin.video.elementum/resources/lib/elementum_py/peers.py",
+              "plugin.video.elementum/resources/lib/elementum_py/engine.py",
+              "plugin.video.elementum/resources/lib/elementum_py/core.py",
+              "plugin.video.elementum/resources/lib/elementum_py/bep52.py",
+              "script.elementum.burst/burst/burst.py",
+          ):
+              if pathlib.Path(path).exists():
+                  print("Checking", path)
+          PY
+          python -m py_compile \
+            plugin.video.elementum/resources/lib/elementum_py/discovery.py \
+            plugin.video.elementum/resources/lib/elementum_py/peers.py \
+            plugin.video.elementum/resources/lib/elementum_py/engine.py \
+            plugin.video.elementum/resources/lib/elementum_py/core.py \
+            plugin.video.elementum/resources/lib/elementum_py/bep52.py \
+            script.elementum.burst/burst/burst.py
+          python -m unittest discover -s tests -p 'test_bep52.py' -v
+
+      - name: Build addon ZIPs and Kodi repository catalog
+        run: |
+          python - <<'PY'
+          import copy
+          import hashlib
+          import pathlib
+          import zipfile
+          import xml.etree.ElementTree as ET
+
+          root = pathlib.Path(".")
+          addon_folders = ("plugin.video.elementum", "script.elementum.burst")
+          repository_output = root / "repository"
+          repository_output.mkdir(exist_ok=True)
+
+          def zip_folder(source, destination, archive_root):
+              with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+                  for path in sorted(source.rglob("*")):
+                      if not path.is_file() or "__pycache__" in path.parts or path.suffix == ".pyc":
+                          continue
+                      archive.write(path, pathlib.PurePosixPath(archive_root) / path.relative_to(source))
+              with zipfile.ZipFile(destination) as archive:
+                  bad = archive.testzip()
+                  if bad:
+                      raise RuntimeError(f"{destination}: corrupt member {bad}")
+
+          catalog = ET.Element("addons")
+          for folder in addon_folders:
+              source = root / folder
+              metadata = ET.parse(source / "addon.xml").getroot()
+              addon_id = metadata.attrib["id"]
+              version = metadata.attrib["version"]
+
+              for stale in root.glob(f"{addon_id}-*.zip"):
+                  stale.unlink()
+              root_zip = root / f"{addon_id}-{version}.zip"
+              zip_folder(source, root_zip, addon_id)
+              print(f"Built {root_zip}")
+
+              package_dir = repository_output / addon_id
+              package_dir.mkdir(parents=True, exist_ok=True)
+              for stale in package_dir.glob(f"{addon_id}-*.zip"):
+                  stale.unlink()
+              repo_zip = package_dir / f"{addon_id}-{version}.zip"
+              zip_folder(source, repo_zip, addon_id)
+              print(f"Built {repo_zip}")
+
+              entry = ET.SubElement(catalog, "addon", id=addon_id, version=version)
+              requires = metadata.find("requires")
+              if requires is not None:
+                  entry.append(copy.deepcopy(requires))
+              for extension in metadata.findall("extension"):
+                  entry.append(copy.deepcopy(extension))
+
+          xml_bytes = ET.tostring(catalog, encoding="utf-8", xml_declaration=True)
+          catalog_path = repository_output / "addons.xml"
+          catalog_path.write_bytes(xml_bytes)
+          (repository_output / "addons.xml.md5").write_text(
+              hashlib.md5(xml_bytes).hexdigest() + "\n", encoding="ascii"
+          )
+
+          repo_source = root / "repository.peeko171"
+          repo_metadata = ET.parse(repo_source / "addon.xml").getroot()
+          repo_id = repo_metadata.attrib["id"]
+          repo_version = repo_metadata.attrib["version"]
+          for stale in root.glob(f"{repo_id}-*.zip"):
+              stale.unlink()
+          repo_zip = root / f"{repo_id}-{repo_version}.zip"
+          zip_folder(repo_source, repo_zip, repo_id)
+          print(f"Built {repo_zip}")
+          PY
+
+      - name: Generate index.html listing root ZIPs
+        run: |
+          python - <<'PY'
+          import html
+          import pathlib
+
+          root = pathlib.Path(".")
+          zips = sorted(p for p in root.glob("*.zip") if p.is_file())
+
+          lines = [
+              "<!DOCTYPE html>",
+              '<html lang="en">',
+              "<head>",
+              '  <meta charset="utf-8">',
+              '  <meta name="viewport" content="width=device-width, initial-scale=1">',
+              '  <title>Elementum — ZIP files</title>',
+              "  <style>",
+              "    body { font-family: system-ui, -apple-system, sans-serif; max-width: 700px; margin: 2rem auto; padding: 0 1rem; color: #222; }",
+              "    h1 { font-size: 1.5rem; }",
+              "    ul { list-style: none; padding: 0; }",
+              "    li { padding: 0.5rem 0; border-bottom: 1px solid #eee; }",
+              "    a { color: #0366d6; text-decoration: none; }",
+              "    a:hover { text-decoration: underline; }",
+              "    .meta { color: #666; font-size: 0.85rem; margin-left: 0.5rem; }",
+              "  </style>",
+              "</head>",
+              "<body>",
+              "<h1>ZIP files</h1>",
+              "<ul>",
+          ]
+          for z in zips:
+              size_mb = z.stat().st_size / 1024 / 1024
+              lines.append(
+                  f'  <li><a href="{html.escape(z.name)}">{html.escape(z.name)}</a>'
+                  f' <span class="meta">({size_mb:.2f} MB)</span></li>'
+              )
+          lines += ["</ul>", "</body>", "</html>"]
+
+          pathlib.Path("index.html").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          print(f"Wrote index.html with {len(zips)} zip(s)")
+          PY
+
+      - name: Commit all generated packages together
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add plugin.video.elementum/addon.xml script.elementum.burst/addon.xml repository.peeko171/addon.xml
+          git add -A -- ':(glob)plugin.video.elementum-*.zip' ':(glob)script.elementum.burst-*.zip' ':(glob)repository.peeko171-*.zip' repository/ index.html
+          if git diff --cached --quiet; then
+            echo "Generated packages and repository catalog are already up to date."
+          else
+            git commit -m "Build Elementum, Burst, and Kodi repository packages [skip ci]"
+            git push origin HEAD:main
+          fi
