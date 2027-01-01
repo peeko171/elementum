@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<addon id="repository.peeko171" name="Peeko171 Add-on Repository" version="1.4.0" provider-name="Peeko171">
+<addon id="repository.peeko171" name="Peeko171 Add-on Repository" version="1.4.1" provider-name="Peeko171">
     <extension point="xbmc.addon.repository" name="Peeko171 Add-on Repository">
         <dir>
             <info compressed="false">https://raw.githubusercontent.com/peeko171/elementum-ios-python-v2/main/repository/addons.xml</info>
